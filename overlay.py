@@ -1089,7 +1089,6 @@ class Overlay:
         sb2 = T.scroll(body, txt.yview)
         sb2.place(x=994, y=148, width=11, height=412)
         txt.configure(yscrollcommand=sb2.set)
-        txt.configure(state="disabled")
 
         status = tk.Label(body, text="", bg=T.BG, fg=T.DIM,
                           font=T.body(9), anchor="w")
@@ -1161,7 +1160,7 @@ class Overlay:
             txt.configure(state="normal")
             txt.delete("1.0", "end")
             txt.insert("1.0", it["body"])
-            txt.configure(state="disabled")
+            txt.mark_set("insert", "1.0")       # 光标回到开头，点一下就能改
             if not quiet:
                 status.config(text=tr("已编辑过 · 点「还原」可回到自动生成")
                               if it.get("edited") else "", fg=T.DIM)

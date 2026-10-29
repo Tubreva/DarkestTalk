@@ -5,8 +5,8 @@
 """
 
 APP_NAME = "DarkestTalk"
-VERSION = "0.2"
-BUILD = "2026-10-27"          # 打包日期（发布前改）
+VERSION = "0.2.1"
+BUILD = "2026-10-29"          # 打包日期（发布前改）
 STAGE = "beta"                # beta / stable
 
 FULL = "%s %s" % (APP_NAME, VERSION)

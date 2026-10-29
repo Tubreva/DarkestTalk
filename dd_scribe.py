@@ -2531,7 +2531,10 @@ def scene_to_facts(sc, loc, lean=False):
         return "\n".join(lines)
 
     if sc["kind"] == "combat_round":
-        head = "【战斗 · 第%d–%d回合" % (sc["round_from"], sc["round_to"])
+        # 一拍只写 focus 那一回合；更早的回合只出现在下面那行"上一回合概况"里。
+        # 标题必须直说「战斗回合」，模型才认得出这是一次回合推进，不是一场景物描写。
+        focus = sc.get("focus_round") or sc["round_to"]
+        head = "【战斗回合 · 第 %d 回合" % focus
         lines = [head + (" · " + tag if tag else "") + "】",
                  "现在正处于战斗之中！"]
         if sc.get("where"):
@@ -2575,8 +2578,6 @@ def scene_to_facts(sc, loc, lean=False):
             if tips:
                 lines.append("这些对手的手段（仅仅是它们会什么，不代表这一回合用了）："
                              + "；".join(tips))
-
-        focus = sc.get("focus_round", sc["round_to"])
 
         def line(a):
             who = safe_name(a["actor"])
@@ -2642,7 +2643,7 @@ def scene_to_facts(sc, loc, lean=False):
 
     if sc["kind"] == "map_area":
         kind = "房间" if sc["area_kind"] == "room" else "走廊"
-        lines = ["【路上 · %s%s】" % (kind, (" · " + tag) if tag else "")]
+        lines = ["【探索回合 · %s%s】" % (kind, (" · " + tag) if tag else "")]
         if sc.get("ctx"):
             lines.append("同行：" + "、".join(p["name"] for p in sc["ctx"]))
         if sc["loot"]:
@@ -2664,7 +2665,7 @@ def scene_to_facts(sc, loc, lean=False):
         where = sc.get("where") or ("走廊" if (sc.get("area") or "").startswith("co")
                                    else "房间")
         name = sc.get("curio") or ""
-        head = "【奇物互动 · %s" % where
+        head = "【探索回合 · 奇物互动 · %s" % where
         lines = [head + (" · " + tag if tag else "") + "】"]
         if name:
             d = (sc.get("desc") or "").strip()
@@ -2689,7 +2690,7 @@ def scene_to_facts(sc, loc, lean=False):
         return "\n".join(lines)
 
     if sc["kind"] == "town":
-        lines = ["【回到城镇 · %s】" % sc["t"][11:],
+        lines = ["【城镇回合 · 回到城镇 · %s】" % sc["t"][11:],
                  "小队离开的这一周，镇上发生了这些："]
         lines += ["· " + x for x in (sc.get("items") or [])[:12]]
         if sc.get("ctx"):
@@ -2700,7 +2701,7 @@ def scene_to_facts(sc, loc, lean=False):
         return "\n".join(lines)
 
     if sc["kind"] == "camp":
-        lines = ["【扎营" + (" · " + tag if tag else "") + "】"]
+        lines = ["【扎营回合" + (" · " + tag if tag else "") + "】"]
         if sc.get("ctx"):
             lines.append("同行：" + "、".join("%s（%s）" % (p["name"], p["class"])
                                              for p in sc["ctx"]))
@@ -2722,7 +2723,7 @@ def scene_to_facts(sc, loc, lean=False):
 
     if sc["kind"] == "settlement":
         c = sc.get("quest") or {}
-        lines = ["【任务结束" + (" · " + tag if tag else "") + "】"]
+        lines = ["【结算回合 · 任务结束" + (" · " + tag if tag else "") + "】"]
         if meta:
             lines.append(meta)
         if not tag:
