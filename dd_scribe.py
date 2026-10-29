@@ -735,6 +735,7 @@ class Scribe:
         self.death_log = []       # [{guid,name,class,t}]，结算时兜底用
         # 瞬时事件（濒死 / 崩溃 / 美德）：报一次就记在这里，后面不再重复
         self.pending_effects = []
+        self._camp_inline = None   # 扎营结果（回城/结算时并进结算卡）
         self._seen_effects = set()
         self._curio_done = set()  # 已经播报过的奇物记录键
         self._last_save = 0.0
@@ -894,7 +895,13 @@ class Scribe:
         return {g: {"name": h.get("name"), "hp": h.get("hp"), "stress": h.get("stress")}
                 for g, h in self.roster.heroes.items()}
 
-    def close_camp(self, ts):
+    def close_camp(self, ts, inline=False):
+        """扎营收尾。
+
+        inline=True：不单独出一张卡，把结果挂在 self._camp_inline 上，
+        由紧接着的结算卡一起写。回城/结算时用这个 —— 否则「扎营」这张
+        会在回城那一刻才补出来，和结算、城镇挤在同一秒，读起来像三张连播。
+        """
         c = self.camp
         self.camp = None
         if not c:
@@ -913,9 +920,14 @@ class Scribe:
             if d_hp or d_st:
                 changes.append({"name": a.get("name"), "hp": d_hp, "stress": d_st,
                                 "hp_now": a.get("hp"), "stress_now": a.get("stress")})
-        self.emit({"kind": "camp", "t": c["start"], "end": ts,
-                   "party": c["party"], "changes": changes,
-                   "corpses": [], "ctx": self.party_context()})
+        scene = {"kind": "camp", "t": c["start"], "end": ts,
+                 "party": c["party"], "changes": changes,
+                 "corpses": [], "ctx": self.party_context()}
+        if inline:
+            self._camp_inline = scene
+            return scene
+        self.emit(scene)
+        return scene
 
     def corpse_note(self):
         """地上尸体单位。直接用游戏内的显示名（含 mod 译名），不做改写。
@@ -1725,6 +1737,7 @@ class Scribe:
             self.area["events"].append("战利品：" + self.loc.item(rw.group(2)))
 
     def _on_state(self, st, ts):
+        self._battle_wall = time.time()      # 战斗还在动的证据（超时兜底用）
         if st == "bs_start_round":
             if self.mode == "camp":
                 self.close_camp(ts)
@@ -1848,7 +1861,7 @@ class Scribe:
             # quest_end（这局 5 小时只打了 1 次），所以在这里兜底补一张结算，
             # 而且必须排回城卡**前面**——顺序不能倒。
             if self.raid is not None or self.mode in ("combat", "explore", "camp"):
-                self.close_camp(ts)
+                self.close_camp(ts, inline=True)   # 扎营并进结算卡，不单独迟到一张
                 self.close_area()
                 self.close_round(force=True)
                 self.battle, self.mode = None, "idle"
@@ -1859,7 +1872,10 @@ class Scribe:
                 if self.raid is not None:
                     print("[结算] 没收到 quest_end，按回城兜底补一张任务结束")
                     try:
-                        self.emit(self._settlement(ts, reason="return"))
+                        sc_set = self._settlement(ts, reason="return")
+                        sc_set["camp_inline"] = self._camp_inline
+                        self._camp_inline = None
+                        self.emit(sc_set)
                     except Exception:
                         traceback.print_exc()
                     self.raid = None
@@ -1876,7 +1892,7 @@ class Scribe:
             return
 
         if entry.startswith("quest_end"):
-            self.close_camp(ts)
+            self.close_camp(ts, inline=True)
             self.close_area()
             self.close_round(force=True)     # 最后一战必须落地，不能吞
             self.battle, self.mode = None, "idle"
@@ -1884,7 +1900,10 @@ class Scribe:
             q = self._quest_from_audio(audio)
             ok = entry == "quest_end_completed" or bool(q.get("success"))
             self._apply_quest(q.get("dungeon_id", ""), q.get("quest_id", ""), ok)
-            self.emit(self._settlement(ts, success=ok))
+            sc_set = self._settlement(ts, success=ok)
+            sc_set["camp_inline"] = self._camp_inline
+            self._camp_inline = None
+            self.emit(sc_set)
             if self.state_path and os.path.exists(self.state_path):
                 try:
                     os.remove(self.state_path)
@@ -1894,6 +1913,12 @@ class Scribe:
             return
 
         if entry == "camp":
+            # 扎营只可能在非战斗状态：先把还挂着的最后一战落地，
+            # 否则这一拍会一直攒到回城，和结算、城镇一起冒出来。
+            if self.battle is not None:
+                self.close_round(force=True)
+                self.battle = None
+                self.mode = "explore"
             self.close_area()
             self.refresh()                 # 先读一次存档，作为"扎营前"
             self.camp = {"start": ts, "party": self.party_context(),
@@ -2171,6 +2196,7 @@ class Scribe:
             result = ("任务未完成，无人死亡" if not deaths
                       else "任务未完成，死亡 %s" % "、".join(deaths[:6]))
         return {"kind": "settlement", "t": ts, "party": self.party_context(),
+                "camp_inline": getattr(self, "_camp_inline", None),
                 "party_names": (party_names_now or (meta.get("party") or [])),
                 "quest": meta, "success": bool(success), "result": result,
                 "quirks_gained": cap(gained, 8), "diseases": cap(diseases, 5),
@@ -2738,6 +2764,19 @@ def scene_to_facts(sc, loc, lean=False):
                  if n not in (sc.get("deaths") or [])]
         if names:
             lines.append("回来的人：" + "、".join(names))
+        ci = sc.get("camp_inline") or {}
+        if ci.get("changes"):
+            parts = []
+            for c in ci["changes"][:6]:
+                bits = []
+                if c.get("stress"):
+                    bits.append("压力%+d（现%d）" % (c["stress"], c.get("stress_now") or 0))
+                if c.get("hp"):
+                    bits.append("血量%+g（现%g）" % (c["hp"], c.get("hp_now") or 0))
+                if bits:
+                    parts.append("%s %s" % (c.get("name"), "、".join(bits)))
+            if parts:
+                lines.append("途中休整：" + "；".join(parts))
         if sc.get("events"):
             ev = Counter(sc["events"])
             lines.append("途中：" + "、".join(
@@ -3613,6 +3652,10 @@ def main():
                             except Exception:
                                 print("[跳过] 解析这一行失败：%s" % line[:120])
                                 traceback.print_exc()
+                            # 这一行产生的卡马上发：以前是整块读完再 drain，
+                            # 一批里要是落了三件事，就会攒成三张同时冒出来。
+                            if scribe.scene_queue:
+                                drain()
                     buf = text[cut + 1:].encode("utf-8")
                 drain()
             if watch is not None and cfg.get("curio_on", True):
@@ -3625,6 +3668,20 @@ def main():
                     scribe.on_curio(ev, time.strftime("%Y-%m-%d %H:%M:%S"))
                 if evs:
                     drain()
+            # 战斗静默兜底：最后一战经常没有 victory 行（撤退、或直接回城），
+            # 这一拍会一直挂着，等到回城才和结算、城镇一起冒出来。
+            # 75 秒没有任何战斗日志，就认为这场打完了，先把它发掉。
+            if (scribe.battle is not None and scribe.mode == "combat"):
+                last_seen = getattr(scribe, "_battle_wall", 0) or time.time()
+                if time.time() - last_seen > 75:
+                    try:
+                        print("[战斗] 75 秒没有新动作，按结束收尾")
+                        scribe.close_round(force=True)
+                        scribe.battle = None
+                        scribe.mode = "explore"
+                        drain()
+                    except Exception:
+                        traceback.print_exc()
             reload_cfg_if_changed()
             if args.decode_every and time.time() - last_decode > args.decode_every:
                 refresh_roster()
