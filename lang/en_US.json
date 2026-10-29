@@ -239,6 +239,8 @@
   "还没有生成知识库。首次启动会自动按你启用的 mod 建一次。": "No knowledge library yet. It is built on first start from your enabled mods.",
   "启动后窗口会收起；再双击 exe 可停止。游戏请用窗口化 / 无边框全屏，运行中按 F8 调设置。右上角地球仪可切换界面语言 / Language": "The window minimizes once the narration starts; double-click the exe again to stop. Run the game windowed / borderless fullscreen, press F8 in game for settings. Use the globe icon at the top right to switch the interface language / 切换语言",
   "已保存「%s」· 重建知识库也不会丢": "Saved \"%s\" · survives a library rebuild",
-  "先在左边选一条，再保存": "Pick an entry on the left first, then save"
+  "先在左边选一条，再保存": "Pick an entry on the left first, then save",
+  "旁白窗置顶": "Keep narration window on top",
+  "只作用于旁白窗；每 2 秒重压一次。设置页不置顶": "Affects the narration window only; re-applied every 2 s. Settings pages are not kept on top"
  }
 }

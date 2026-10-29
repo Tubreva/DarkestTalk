@@ -235,6 +235,7 @@ class Overlay:
 
         self.dialogs = []          # 自己开的设置窗口，编辑模式只清这些
         self.wins = {}             # 页名 → 窗口：同一页只留一个
+        self._top_state = None     # 旁白层当前是否置顶（None=还没同步过）
         self.editing = False
         self._drag = None
         self._rs = None
@@ -330,43 +331,59 @@ class Overlay:
         return [w for w in (self.root, getattr(self, "txt_win", None),
                             getattr(self, "rail", None)) if self._alive(w)]
 
-    def set_force_topmost(self, on):
-        """开关「始终置顶」：立即对三层窗口生效，并写回 overlay.json。"""
-        self.cfg["force_topmost"] = bool(on)
+    def _settings_open(self):
+        """有没有设置窗正开着（设置台、提示词、世界知识……都算）。"""
+        for w in list(self.dialogs):
+            if not self._alive(w):
+                continue
+            try:
+                if w.state() != "withdrawn":
+                    return True
+            except Exception:
+                pass
+        return False
+
+    def _sync_topmost(self):
+        """只管旁白那三层窗口的置顶。
+
+        设置窗一律不置顶 —— 它们和旁白窗同为 topmost 时，「谁后压谁在上」，
+        于是打开 F8 再开提示词，F8 又被下一个心跳顶回去，子页面永远被父窗口盖住。
+        所以：有设置窗开着时，把旁白三层降下来；设置窗全关掉，再还回去。
+        """
+        on = bool(self.cfg.get("force_topmost", True)) and not self._settings_open()
+        if not on and getattr(self, "_top_state", None) is False:
+            return                       # 已经全降下来了，不必每 2 秒再 SetWindowPos 一次
+        try:
+            fg = _user32.GetForegroundWindow()
+        except Exception:
+            fg = 0
         for w in self._overlay_wins():
-            if on:
-                try:
-                    w.attributes("-topmost", True)
-                except Exception:
-                    pass
-            force_topmost(w, bool(on))
+            if on and fg and window_handle(w) == fg:
+                continue                 # 正在拖的窗口不重排
+            try:
+                w.attributes("-topmost", bool(on))
+            except Exception:
+                pass
+            force_topmost(w, on)
+        self._top_state = on
+
+    def set_force_topmost(self, on):
+        """开关「始终置顶」：只作用于旁白三层窗口，并写回 overlay.json。"""
+        self.cfg["force_topmost"] = bool(on)
+        self._top_state = None           # 强制重新同步一次
+        self._sync_topmost()
         self.save_geometry()
         print(tr("[覆盖窗] 始终置顶 %s") % ("开启" if on else "关闭"))
 
     def keep_on_top(self):
-        """每 2 秒重新压一次 Z 序。
+        """每 2 秒重新压一次 Z 序（只压旁白窗，不碰设置窗）。
 
         游戏切全屏、换分辨率、别的置顶窗口闪一下，都会把「置顶」标志顶掉，
         掉了之后 Tk 自己不会补。定时重设是目前不往游戏里注入 DLL、
         又能在无边框全屏下稳定压住的做法。
-
-        设置窗排在后面压 —— 它们同为置顶时「谁后设谁在上」，顺序反了
-        旁白窗就会盖住设置台。
         """
         if self.cfg.get("force_topmost", True):
-            # 正在被操作的那个窗口（当前前台窗口）不重复 SetWindowPos：
-            # 每 2 秒顶一次会让它反复重排，输入法/列表选中都容易被这一下打断。
-            try:
-                fg = _user32.GetForegroundWindow()
-            except Exception:
-                fg = 0
-            for w in self._overlay_wins():
-                if fg and window_handle(w) == fg:
-                    continue
-                force_topmost(w, True)
-            for w in list(self.dialogs):
-                if self._alive(w) and (not fg or window_handle(w) != fg):
-                    force_topmost(w, True)
+            self._sync_topmost()
         try:
             self.root.after(2000, self.keep_on_top)
         except Exception:
@@ -861,8 +878,9 @@ class Overlay:
         try:
             if w.state() == "withdrawn":
                 w.deiconify()
-            w.attributes("-topmost", True)
+            self._sync_topmost()         # 先把旁白层降下来，免得父窗口压住它
             w.lift()
+            T.raise_win(w)
             w.focus_force()
             print(tr("[窗口] 「%s」已经开着，抬到最前") % (w.title() or key))
         except Exception:
@@ -870,10 +888,28 @@ class Overlay:
         return True
 
     def _own(self, key, win):
-        """登记一个自建的设置窗，记住它属于哪一页。"""
+        """登记一个自建的设置窗。
+
+        设置窗自己不置顶，取而代之的是：开的时候把旁白三层降下来，
+        关掉最后一个时再还回去（见 _sync_topmost）。
+        """
         self.wins[key] = win
         self.dialogs.append(win)
+        self._sync_topmost()
+        try:
+            win.bind("<Destroy>", lambda e, w=win: self._on_dialog_destroy(e, w), add="+")
+        except Exception:
+            pass
         return win
+
+    def _on_dialog_destroy(self, e, w):
+        """最后一个设置窗关掉后，把旁白窗的置顶还回去。"""
+        if e.widget is not w:
+            return
+        try:
+            self.root.after(80, self._sync_topmost)
+        except Exception:
+            pass
 
     # ---------------- 路径设置
     def open_paths(self):
@@ -900,7 +936,6 @@ class Overlay:
         win.geometry("%dx%d+%d+%d" % (820 + 2 * T.PAD, 400 + 2 * T.PAD, max(20, self.cfg["x"] - 40),
                                         max(20, self.cfg["y"] + 30)))
         win.resizable(False, False)
-        win.attributes("-topmost", True)
         T.shell(win, "DarkestTalk · 路径", win.destroy, 820 + 2 * T.PAD, 400 + 2 * T.PAD)
         body = T.content(win, 820, 366)
         self._own("paths", win)
@@ -1017,7 +1052,6 @@ class Overlay:
         win = tk.Toplevel(self.root)
         win.title("DarkestTalk · 世界知识")
         self._own("knowledge", win)
-        win.attributes("-topmost", True)
         win.geometry("%dx%d+%d+%d" % (1024 + 2 * T.PAD, 758 + 2 * T.PAD,
                                       max(20, self.cfg["x"] - 160), self.cfg["y"] + 20))
         win.configure(bg=T.BG)
@@ -1436,7 +1470,6 @@ class Overlay:
                      "现在按空配置显示；保存时会先备份到 config.json.bak",
                      bg="#2a0a0e", fg="#ebebd5", font=("Microsoft YaHei", 9)
                      ).place(x=16, y=14)
-        win.attributes("-topmost", True)
         win.geometry("%dx%d+%d+%d" % (900 + 2 * T.PAD, 624 + 2 * T.PAD, max(10, self.cfg["x"] + 40),
                                         max(10, self.cfg["y"] + 40)))
         win.configure(bg=ui["bg"])
@@ -1549,9 +1582,9 @@ class Overlay:
             self.set_force_topmost(v_top[0])
 
         top_btn._cmd = flip_top
-        tk.Label(body, text="始终置顶", bg=ui["bg"], fg=ui["ink"],
+        tk.Label(body, text="旁白窗置顶", bg=ui["bg"], fg=ui["ink"],
                  font=T.body(10)).place(x=562, y=213)
-        tk.Label(body, text="每 2 秒重压一次；游戏请用无边框/窗口化",
+        tk.Label(body, text="只作用于旁白窗；每 2 秒重压一次。设置页不置顶",
                  bg=ui["bg"], fg=ui["dim"], font=T.body(8), anchor="w",
                  justify="left", wraplength=320
                  ).place(x=562, y=234, width=320)
@@ -1733,7 +1766,6 @@ class Overlay:
 
         win = tk.Toplevel(self.root)
         win.title(tr("DarkestTalk · 调试（最近 %d 次）") % len(entries))
-        win.attributes("-topmost", True)
         sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
         ww = min(1180, sw - 80)
         hh = min(920, sh - 100)
@@ -2003,7 +2035,6 @@ class Overlay:
         win = tk.Toplevel(self.root)
         win.title("DarkestTalk · 提示词")
         self._own("prompt", win)
-        win.attributes("-topmost", True)
         sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
         ww = min(980, sw - 80)
         hh = min(880, sh - 90)
@@ -2195,7 +2226,6 @@ class Overlay:
         win = tk.Toplevel(self.root)
         win.title("DarkestTalk · 世界观")
         self._own("world", win)
-        win.attributes("-topmost", True)
         win.geometry("%dx%d+%d+%d" % (880 + 2 * T.PAD, 620 + T.Shell.BAR_H + 2 * T.PAD,
                                        max(10, self.cfg["x"] - 20),
                                        max(10, self.cfg["y"] + 20)))
@@ -2275,7 +2305,6 @@ class Overlay:
         win = tk.Toplevel(self.root)
         win.title("DarkestTalk · 文风")
         self._own("style", win)
-        win.attributes("-topmost", True)
         win.geometry("%dx%d+%d+%d" % (880 + 2 * T.PAD, 620 + T.Shell.BAR_H + 2 * T.PAD,
                                        max(10, self.cfg["x"] - 20),
                                        max(10, self.cfg["y"] + 20)))
