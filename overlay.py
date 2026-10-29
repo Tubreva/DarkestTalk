@@ -354,10 +354,18 @@ class Overlay:
         旁白窗就会盖住设置台。
         """
         if self.cfg.get("force_topmost", True):
+            # 正在被操作的那个窗口（当前前台窗口）不重复 SetWindowPos：
+            # 每 2 秒顶一次会让它反复重排，输入法/列表选中都容易被这一下打断。
+            try:
+                fg = _user32.GetForegroundWindow()
+            except Exception:
+                fg = 0
             for w in self._overlay_wins():
+                if fg and window_handle(w) == fg:
+                    continue
                 force_topmost(w, True)
             for w in list(self.dialogs):
-                if self._alive(w):
+                if self._alive(w) and (not fg or window_handle(w) != fg):
                     force_topmost(w, True)
         try:
             self.root.after(2000, self.keep_on_top)
@@ -1066,6 +1074,7 @@ class Overlay:
         # 左：条目列表（带滚动条）
         lb = tk.Listbox(body, bg=T.PANEL, fg=T.INK, bd=0, highlightthickness=0,
                         activestyle="none", font=T.body(10),
+                        exportselection=False,   # 不让别的控件抢走选中（见 current()）
                         selectbackground=T.CRIMSON, selectforeground=T.INK_HI)
         lb.place(x=16, y=72, width=320, height=488)
         sb = T.scroll(body, lb.yview)
@@ -1147,10 +1156,20 @@ class Overlay:
                 txt.configure(state="disabled")
 
         def current():
+            """当前要保存的条目。
+
+            以 Listbox 的选中为准；选中被系统或别的控件清掉时（焦点切换、
+            输入法取走 selection），退回 cur["key"] —— 也就是右边正文框里
+            正在显示的那一条。否则「打字后点保存」会静默失败。
+            """
             sel = lb.curselection()
-            if not sel or sel[0] >= len(view):
-                return None
-            return items[view[sel[0]]]
+            if sel and sel[0] < len(view):
+                return items[view[sel[0]]]
+            if cur["key"]:
+                for it in items:
+                    if it["key"] == cur["key"]:
+                        return it
+            return None
 
         def show_item(it, quiet=False):
             cur["key"] = it["key"]
@@ -1167,22 +1186,44 @@ class Overlay:
 
         def save_current(silent=False, it=None):
             it = it or current()
-            if it is None or KB is None:
+            if it is None:
+                if not silent:
+                    status.config(text=tr("先在左边选一条，再保存"), fg=T.GOLD)
                 return
+            if KB is None:
+                if not silent:
+                    status.config(text=tr("knowledge 模块不可用，只能查看"), fg="#d4232a")
+                return
+            # Listbox 的选中如果掉过，保存前补回来，界面上也别让它看起来"没选中"
+            if not lb.curselection():
+                for row, i in enumerate(view):
+                    if items[i]["key"] == it["key"]:
+                        lb.selection_set(row)
+                        lb.see(row)
+                        break
             body_txt = txt.get("1.0", "end-1c").strip()
             try:
                 if body_txt:
                     KB.save_override(base, it["key"], body_txt, it["title"])
                     it["body"] = body_txt
                     it["edited"] = True
-                    msg = tr("已保存到覆盖层 · 重建知识库也不会丢")
-                    # 只刷新这一行的行首标记，不重建列表（否则会丢掉刚点的选中项）
-                    for row, i in enumerate(view):
-                        if items[i]["key"] == it["key"]:
-                            lb.delete(row)
-                            lb.insert(row, row_text(items[i]))
-                            lb.selection_set(row)     # delete 会清掉选中，补回来
-                            break
+                    t = it["title"]
+                    if len(t) > 14:
+                        t = t[:14] + "…"
+                    msg = tr("已保存「%s」· 重建知识库也不会丢") % t
+                    # 只刷新这一行的行首标记，不重建列表（否则会丢掉刚点的选中项）。
+                    # delete/insert 会触发 <<ListboxSelect>>，临时解绑，免得回调又把
+                    # 正文重设一遍（光标会跳回开头）。
+                    lb.unbind("<<ListboxSelect>>")
+                    try:
+                        for row, i in enumerate(view):
+                            if items[i]["key"] == it["key"]:
+                                lb.delete(row)
+                                lb.insert(row, row_text(items[i]))
+                                lb.selection_set(row)   # delete 会清掉选中，补回来
+                                break
+                    finally:
+                        lb.bind("<<ListboxSelect>>", on_select)
                     cur["dirty"] = False
                 else:
                     KB.drop_override(base, it["key"])
@@ -1219,7 +1260,7 @@ class Overlay:
         def on_select(_evt=None):
             it = current()
             if it is None:
-                return
+                return          # 选中被清空：保持正文框原样，等用户重新点一条
             # 切走前先把上一条存了。不看 dirty 标记，直接比文本 ——
             # 输入法上屏、粘贴、鼠标删除都不一定触发 KeyRelease。
             prev = next((x for x in items if x["key"] == cur["key"]), None) \
