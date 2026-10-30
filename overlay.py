@@ -84,7 +84,8 @@ WS_EX_LAYERED = 0x00080000
 WS_EX_TRANSPARENT = 0x00000020
 WS_EX_NOACTIVATE = 0x08000000
 KEY_COLOR = "#010203"
-
+ANIM_SEC = 0.26      # 一行文字「从下方滑入 + 淡入」的时长（秒）
+ANIM_PX = 16         # 起始时向下偏移的像素，滑到位后归零
 # SetWindowPos 的几颗常量：只改 Z 序，不动位置和大小、不抢焦点
 HWND_TOPMOST = -1
 HWND_NOTOPMOST = -2
@@ -260,6 +261,9 @@ class Overlay:
         self.offset = None            # None = 首轮 poll 时才对齐（见 poll）
         self.queue = ""
         self.typing = False
+        self._lines = getattr(self, "_lines", [])
+        self._line_born = []          # 每行的「出生时间」，用来做由下向上渐入
+        self._anim_job = None
         self.last_change = time.time()
         self._started_at = time.time()
         self.root.after(180, self.poll)
@@ -478,14 +482,62 @@ class Overlay:
         return cur
 
     def _append_text(self, chunk):
-        """追加一小段并重画。全文都留着（self._buf 只增不减）。"""
+        """追加一小段并重画。全文都留着（self._buf 只增不减）。
+
+        新排出来的行会打上出生时间，由 _render 做「从下方滑入 + 淡入」。
+        """
         if not chunk:
             return
         self._buf += chunk
         w, _ = self._text_area()
+        n0 = len(self._lines)
         self._partial = self._wrap_into(self._partial + chunk, max(40, w - 2),
                                         self._lines)
+        now = time.time()
+        while len(self._line_born) < len(self._lines):
+            self._line_born.append(now)
         self._render()
+        if len(self._lines) > n0:
+            self._start_anim()
+
+    def _flush_queue(self):
+        """把缓冲的文本按「整行」交给排版 —— 不再一个字一个字往外吐。
+
+        最后一行还没写完（没有换行）就先攒着，免得半句话闪一下；
+        但一直不出换行时（模型写成一大段），攒够 160 字也整段显示。
+        """
+        q = self.queue
+        if not q:
+            return
+        cut = q.rfind("\n")
+        if cut < 0:
+            if len(q) < 160:
+                return
+            self.queue = ""
+            self._append_text(q)
+            return
+        self.queue = q[cut + 1:]
+        self._append_text(q[:cut + 1])
+
+    def _start_anim(self):
+        """有行动画没跑完就起一个 16ms 的重绘循环（≈60fps）。"""
+        if getattr(self, "_anim_job", None):
+            return
+        try:
+            self._anim_job = self.root.after(16, self._anim_tick)
+        except Exception:
+            self._anim_job = None
+
+    def _anim_tick(self):
+        self._anim_job = None
+        self._render()
+        now = time.time()
+        live = any(now - b < ANIM_SEC for b in self._line_born[-14:] if b)
+        if live:
+            try:
+                self._anim_job = self.root.after(16, self._anim_tick)
+            except Exception:
+                self._anim_job = None
 
     def _relayout(self):
         """宽度 / 字号变了：按当前设置把整段重排一遍（防抖后调用）。"""
@@ -495,6 +547,7 @@ class Overlay:
         w, _ = self._text_area()
         self._lines = []
         self._partial = self._wrap_into(self._buf, max(40, w - 2), self._lines)
+        self._line_born = [0] * len(self._lines)   # 重排后老内容不再重放动画
         self._items, self._texts, self._rows = [], [], 0
         try:
             self.text.delete("all")
@@ -544,6 +597,11 @@ class Overlay:
             self._texts = list(tail)
             self._rows = rows
             return
+        # 逐行动画：新行从下方滑入并淡入；Canvas 没有透明度，用颜色插值近似
+        now = time.time()
+        base = len(lines) - len(tail)
+        born = self._line_born
+        fg = self.cfg["fg"]
         for i, ln in enumerate(tail):
             if self._texts[i] != ln:
                 try:
@@ -551,6 +609,23 @@ class Overlay:
                 except tk.TclError:
                     return
                 self._texts[i] = ln
+            idx = base + i
+            b = born[idx] if 0 <= idx < len(born) else 0
+            t = (now - b) / ANIM_SEC if b else 2.0
+            if t < 1.0:
+                e = 1 - (1 - max(0.0, t)) ** 3      # 末尾减速
+                try:
+                    cv.coords(self._items[i], 0, i * ls + (1 - e) * ANIM_PX)
+                    cv.itemconfigure(self._items[i],
+                                     fill=T._lerp(KEY_COLOR, fg, 0.15 + 0.85 * e))
+                except tk.TclError:
+                    return
+            else:
+                try:
+                    cv.coords(self._items[i], 0, i * ls)
+                    cv.itemconfigure(self._items[i], fill=fg)
+                except tk.TclError:
+                    return
 
     def set_font_size(self, size, defer=True):
         """字号滑条：立即生效（重排 + 重画），写回文件由 save() 负责。
@@ -2427,9 +2502,9 @@ class Overlay:
                 if self._alive(self.txt_win):
                     self.txt_win.deiconify()
 
-        if self.queue and not self.typing:
-            self.typing = True
-            self.type_next()
+        if self.queue:
+            # 整行显示 + 逐行渐入，不再逐字打字（打字机在长句上既慢又抢注意力）
+            self._flush_queue()
 
         if self.cfg["fade_after_sec"] > 0 and not self.queue:
             if time.time() - self.last_change > self.cfg["fade_after_sec"]:
