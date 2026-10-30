@@ -476,7 +476,7 @@ def write_knowledge(pack, zh, heroes, monsters):
            "| monsters.md | 敌人 + 它们的招式 | %d |" % stats["monsters"],
            "| items.md | 物品名与描述 | %d |" % stats["items"],
            "| trinkets.md | 饰品名与效果（另存 trinkets.json） | — |", "",
-           "这些文字可以直接在工具的 F8 →「世界知识」里改：点左边任意一条，",
+           "这些文字可以直接在工具的齿轮 →「世界知识」里改：点左边任意一条，",
            "改右边的介绍正文即可。改动单独存在 knowledge_overrides.json，",
            "重建知识库、换 mod 都不会丢；标题与方括号关键词用于匹配存档，不可改。", "",
            "想改某个名字？在同目录的 overrides.json 里写：", "",

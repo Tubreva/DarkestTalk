@@ -17,6 +17,7 @@
   3. 主操作 / 选中 = 参考红填底 + 象牙描边
   4. 文字 = 参考黄 #ebebd5，标题衬线（Georgia），正文雅黑
 """
+import math
 import tkinter as tk
 from tkinter import ttk
 
@@ -141,6 +142,26 @@ def globe(cv, cx, cy, r=9, color=GOLD_EDGE, inner=GOLD_DK):
                    outline=inner, width=1)                          # 经线
     cv.create_line(cx - r + 1, cy, cx + r - 1, cy,
                    fill=inner, width=1)                             # 赤道
+
+
+def gear(cv, cx, cy, r=9, color=GOLD_EDGE, bg=PLATE):
+    """齿轮图标：8 齿星形 + 挖空中心孔。
+
+    这是「设置 / 选项」的通用符号，Windows、macOS、Android、各类软件都用它，
+    没有文字依赖。18px 下实测：
+      · 线描（外圆 + 短齿线）会读成"太阳"或"靶心"；
+      · 方齿在 16px 时 8 个方块粘成一圈；
+      · 星形（齿顶 r、齿根 0.72r 交替）轮廓起伏够大，16px 仍能看出齿。
+    中心孔用底色挖，不是画暗色圆 —— 换悬停底色时才不会留一个脏点。
+    """
+    pts = []
+    for i in range(16):
+        a = -math.pi / 2 + math.pi * i / 8
+        rr = r if i % 2 == 0 else r * 0.72
+        pts.extend([cx + rr * math.cos(a), cy + rr * math.sin(a)])
+    cv.create_polygon(pts, fill=color, outline="")
+    cv.create_oval(cx - r * 0.34, cy - r * 0.34, cx + r * 0.34, cy + r * 0.34,
+                   fill=bg, outline="")
 
 
 def glow(cv, w, h, steps=56):

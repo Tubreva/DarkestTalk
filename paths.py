@@ -10,7 +10,7 @@
 
 查找顺序（先到先得，谁先命中用谁）：
   1. 环境变量  DD_GAME / DD_SAVE / DD_WORKSHOP / DD_MODS
-  2. 同目录的 paths.json（F8 →「路径」里保存的就是它）
+  2. 同目录的 paths.json（齿轮 →「路径」里保存的就是它）
   3. 自动探测：
      · 游戏：注册表里的 Steam 根 → libraryfolders.vdf 里每个库 → steamapps/common
              找到库之后**列出目录内容**按名字找（能认 "Darkest Dungeon" 带空格、
@@ -87,7 +87,7 @@ def load_json_config():
 
 
 def save_json_config(game="", save="", workshop="", mods=""):
-    """F8 的路径设置保存到这里；空值不写入，避免把自动探测关掉。"""
+    """齿轮里的路径设置保存到这里；空值不写入，避免把自动探测关掉。"""
     d = {}
     for k, v in (("game", game), ("save", save), ("workshop", workshop), ("mods", mods)):
         if v:
@@ -432,7 +432,7 @@ def resolve():
 
 
 def summary():
-    """给人看的一句话诊断，启动日志和 F8 都用它。"""
+    """给人看的一句话诊断，启动日志和设置台都用它。"""
     r = resolve()
     lines = []
     for key, label in (("game", "游戏目录"), ("save", "存档目录"),

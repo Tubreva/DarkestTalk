@@ -1,12 +1,12 @@
 {
-  "_说明": "改名为 config.json 后填写（首次启动会自动复制一份）。base_url 可填任意 OpenAI 兼容接口：DeepSeek / 通义 / Kimi / OpenRouter / 本地 Ollama(http://localhost:11434/v1)。F8 里也能改。",
+  "_说明": "改名为 config.json 后填写（首次启动会自动复制一份）。base_url 可填任意 OpenAI 兼容接口：DeepSeek / 通义 / Kimi / OpenRouter / 本地 Ollama(http://localhost:11434/v1)。设置台里也能改。",
   "base_url": "https://api.deepseek.com",
   "api_key": "",
   "model": "deepseek-chat",
   "temperature": 0.9,
   "max_tokens": 1200,
   "_max_tokens说明": "回复的 token 上限，不是字数建议。小于 800 会被程序按 1200 发（太小会把正文拦腰截断）。",
-  "_system_prompt说明": "留空 = 用内置的『旁白机』（3–6 句 / 只写此刻 / 只写事实清单里的名字 / 禁用游戏术语）。F8→提示词 里改也行，这里优先。",
+  "_system_prompt说明": "留空 = 用内置的『旁白机』（3–6 句 / 只写此刻 / 只写事实清单里的名字 / 禁用游戏术语）。设置台→提示词 里改也行，这里优先。",
   "system_prompt": "",
   "_world_bible说明": "你的世界观补丁，优先级最高。用来解释 mod 角色、自制职业、队伍关系、称谓。写人名与关系，比写形容词有用。",
   "world_bible": "",
@@ -28,7 +28,7 @@
   "curio_on": true,
   "_curio说明": "curio_on=false 关闭奇物互动探测。开启时会额外解码 curio_tracker，约 0.4 秒/次。",
   "debug_on": true,
-  "_debug说明": "debug_on=false 关闭调试记录（out/debug.jsonl）。开启时会把每次完整请求与返回落盘，F8→调试记录 和「导出日志」都靠它。",
+  "_debug说明": "debug_on=false 关闭调试记录（out/debug.jsonl）。开启时会把每次完整请求与返回落盘，设置台→调试记录 和「导出日志」都靠它。",
   "user_template": "",
-  "_user说明": "user_template 是发给模型的 user 段骨架（F8→提示词→【角色】那页可改）。留空用内置模板。"
+  "_user说明": "user_template 是发给模型的 user 段骨架（设置台→提示词→【角色】那页可改）。留空用内置模板。"
 }

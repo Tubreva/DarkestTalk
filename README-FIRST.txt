@@ -20,7 +20,7 @@ Install
      Pick your language in the top-right box (简体中文 / English).
      The launcher shows: game folder / save folder / API / Java / name library.
   3. Click "开始旁白" (Start). The overlay appears and the launcher hides itself.
-  4. Press F8 → section "⑤ 接口" → fill base_url, model and api_key → "保存并生效".
+  4. Click the gear at the top right of the overlay → section "⑤ 接口" → fill base_url, model and api_key → "保存并生效".
   5. Run the game in Windowed or Borderless mode.
 
 Where your data lives
@@ -36,7 +36,7 @@ Troubleshooting
   * Antivirus / SmartScreen warning: the exe is unsigned. Allow it, or run
     "python launcher.py" in the same folder instead.
   * Overlay hidden by the game: switch to Windowed or Borderless fullscreen.
-  * Feedback: F8 → "导出日志" creates a zip-friendly folder with logs, the exact
+  * Feedback: gear → "导出日志" creates a zip-friendly folder with logs, the exact
     prompts sent to the model, and environment info (API key masked).
 
 中文
@@ -56,7 +56,7 @@ Troubleshooting
   1. 解压到任意位置，**不要**解压进游戏的 mods 文件夹。
   2. 双击 DarkestTalk.exe，启动器会列出：游戏目录 / 存档 / 接口 / Java / 译名库。
   3. 点「开始旁白」，悬浮窗出现后启动器自动收起。
-  4. 按 F8 →「⑤ 接口」填 base_url、model、api_key，点「保存并生效」。
+  4. 点旁白窗右上角的齿轮 →「⑤ 接口」填 base_url、model、api_key，点「保存并生效」。
   5. 游戏用「窗口化」或「无边框全屏」。
 
 数据位置
@@ -71,4 +71,4 @@ Troubleshooting
   * 杀软 / SmartScreen 拦截：exe 未签名。放行即可，或在同目录执行
     python launcher.py，效果一样。
   * 悬浮窗被游戏盖住：请用窗口化 / 无边框全屏。
-  * 反馈：F8 →「导出日志」，会生成含日志、完整 prompt、环境信息的文件夹（key 已打码）。
+  * 反馈：右上角齿轮 →「导出日志」，会生成含日志、完整 prompt、环境信息的文件夹（key 已打码）。

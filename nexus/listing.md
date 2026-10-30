@@ -64,7 +64,7 @@ translation is still usable. See lang\README.txt.
 [*]Double-click [b]DarkestTalk.exe[/b]. A launcher window opens and checks your setup:
     game folder, save folder, API key, Java, name library.
 [*]Click "开始旁白" (Start). The overlay appears; the launcher hides itself.
-[*]Press [b]F8[/b] -> section "⑤ 接口" -> fill base_url, model and api_key ->
+[*]Click the [b]gear icon[/b] at the top right of the overlay -> section "⑤ 接口" -> fill base_url, model and api_key ->
     "保存并生效" (Save & apply). Changes take effect within a second.
 [*]Run the game in [b]Windowed[/b] or [b]Borderless[/b] mode. Exclusive fullscreen will
     cover the overlay.
@@ -101,7 +101,7 @@ and share it without leaking your key. To reset to a fresh state, rename that fo
 [/list]
 
 [h1]Feedback[/h1]
-Press F8 -> "导出日志" (Export logs). It writes a folder containing the session log, the
+Click the gear -> "导出日志" (Export logs). It writes a folder containing the session log, the
 exact prompts and responses sent to the model, and environment info - with your API key
 and user name masked - and opens it. Attach that folder to your bug report.
 
@@ -124,7 +124,7 @@ and user name masked - and opens it. Attach that folder to your bug report.
 
 [h1]安装[/h1]
 解压到任意位置（不要解压进 mods）→ 双击 DarkestTalk.exe → 点「开始旁白」→
-按 F8 在「⑤ 接口」填 base_url / model / api_key → 保存并生效。游戏用窗口化或无边框全屏。
+点旁白窗右上角的齿轮，在「⑤ 接口」填 base_url / model / api_key → 保存并生效。游戏用窗口化或无边框全屏。
 
 [h1]数据与隐私[/h1]
 所有可写内容都在 <游戏目录>\DarkestTalkData\：key、自定义提示词、译名库、日志。

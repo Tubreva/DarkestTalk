@@ -7,7 +7,7 @@ overlay.py —— DarkestTalk 覆盖窗
   1. 底板层：半透明色块，透明度 bg_alpha 单独可调（嫌挡视野就调低）
   2. 文字层：背景用键控色抠成透明，只有字，透明度 text_alpha 单独可调
 
-全局只占一个热键：F8 —— 打开设置台。
+设置入口是右上角控制栏里、× 左边的齿轮按钮。
 其余功能都是设置台里的按钮：世界观、文风、世界知识、编辑窗口。
 
 用法
@@ -85,7 +85,6 @@ WS_EX_LAYERED = 0x00080000
 WS_EX_TRANSPARENT = 0x00000020
 WS_EX_NOACTIVATE = 0x08000000
 KEY_COLOR = "#010203"
-VK_F8 = 0x77         # 全局热键：打开设置台
 ANIM_SEC = 0.26      # 一行文字「从下方滑入 + 淡入」的时长（秒）
 ANIM_PX = 16         # 起始时向下偏移的像素，滑到位后归零
 # SetWindowPos 的几颗常量：只改 Z 序，不动位置和大小、不抢焦点
@@ -179,82 +178,6 @@ def force_topmost(win, on=True):
         pass
 
 
-def _fg_info():
-    """当前前台窗口的「进程名 · 标题」，只用于日志。
-
-    读不到进程路径时写成「权限更高」——游戏以管理员身份运行时就是这种表现，
-    而这也正是全局热键被 Windows 拦掉的原因，日志里能一眼看出来。
-    """
-    try:
-        u = ctypes.windll.user32
-        hwnd = u.GetForegroundWindow()
-        n = u.GetWindowTextLengthW(hwnd)
-        buf = ctypes.create_unicode_buffer(n + 2)
-        u.GetWindowTextW(hwnd, buf, n + 2)
-        title = buf.value.strip()
-        pid = wt.DWORD(0)
-        u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        name = ""
-        h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid.value)  # QUERY_LIMITED
-        if h:
-            b = ctypes.create_unicode_buffer(1024)
-            size = wt.DWORD(1024)
-            if ctypes.windll.kernel32.QueryFullProcessImageNameW(
-                    h, 0, b, ctypes.byref(size)):
-                name = os.path.basename(b.value)
-            ctypes.windll.kernel32.CloseHandle(h)
-        else:
-            name = "权限更高的进程"
-        if len(title) > 24:
-            title = title[:24] + "…"
-        return "%s · %s" % (name or "?", title) if title else (name or "?")
-    except Exception:
-        return "?"
-
-
-class Hotkeys(threading.Thread):
-    MOD_NOREPEAT = 0x4000
-
-    def __init__(self, root, bindings):
-        super().__init__(daemon=True)
-        self.root, self.bindings = root, bindings
-        # 热键线程只往这里塞 VK，回调交给主线程（见 Overlay.poll）。
-        # 以前是直接 self.root.after(0, cb) —— 后台线程碰 Tk 会抛
-        # RuntimeError: main thread is not in main loop，线程一死，F8 就永久失效
-        # （表现就是"刚打开能用，切到游戏再按就没反应"）。
-        self.events = []
-
-    def run(self):
-        user32 = ctypes.windll.user32
-        ok = 0
-        for vk in self.bindings:
-            if user32.RegisterHotKey(None, vk, self.MOD_NOREPEAT, vk):
-                ok += 1
-            else:
-                print(tr("[热键] 注册失败（可能被别的程序占用）：VK=%s") % vk)
-        self.registered = bool(ok)
-        if ok:
-            print(tr("[热键] 通道 A 已注册 %d 个全局热键（F8 = 设置台）") % ok)
-        msg = wt.MSG()
-        while True:
-            try:
-                r = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
-            except Exception:
-                print("[热键] 通道 A 异常退出，主线程会重开")
-                break
-            if r <= 0:
-                print("[热键] 通道 A 消息循环结束（GetMessageW=%s），主线程会重开" % r)
-                break
-            if msg.message == 0x0312:          # WM_HOTKEY
-                try:
-                    vk = int(msg.wParam)
-                except Exception:
-                    continue
-                if vk in self.bindings:
-                    self.events.append(vk)     # 只入队，不碰 Tk
-
-
-
 try:
     from prompts import (DEFAULT_STYLE, PRESETS, WORLD_TEMPLATE,
                          DEFAULT_USER_TEMPLATE)
@@ -306,13 +229,12 @@ class Overlay:
 
         self._build_text_layer()
 
-        self.hint = tk.Label(self.root, text="F8 打开设置页面",
+        self.hint = tk.Label(self.root, text="点右上角齿轮打开设置",
                              bg=self.cfg["bg"], fg="#8b887a",
                              font=("Microsoft YaHei", 8))
 
         self.apply_geometry()
         self.root.after(30, self.setup_windows)
-        self.root.after(150, self.bind_hotkeys)
         self.root.after(1500, self.maybe_onboard)
 
         self.offset = None            # None = 首轮 poll 时才对齐（见 poll）
@@ -363,7 +285,7 @@ class Overlay:
             print(tr("[警告] 保存失败：%s") % e)
 
     def apply_hint(self):
-        """一行小提示：按过 F8 之后就不再显示。"""
+        """一行小提示：进过一次设置之后就不再显示。"""
         try:
             if self.cfg.get("hint_seen"):
                 self.hint.place_forget()
@@ -389,7 +311,7 @@ class Overlay:
 
     # ---------------- 置顶
     def _overlay_wins(self):
-        """三层窗口：底板、文字、控制栏。"""
+        """三层窗口：底板、文字、右侧控制栏（齿轮是栏里的第一格）。"""
         return [w for w in (self.root, getattr(self, "txt_win", None),
                             getattr(self, "rail", None)) if self._alive(w)]
 
@@ -409,7 +331,7 @@ class Overlay:
         """只管旁白那三层窗口的置顶。
 
         设置窗一律不置顶 —— 它们和旁白窗同为 topmost 时，「谁后压谁在上」，
-        于是打开 F8 再开提示词，F8 又被下一个心跳顶回去，子页面永远被父窗口盖住。
+        于是打开设置台再开提示词，设置台又被下一个心跳顶回去，子页面永远被父窗口盖住。
         所以：有设置窗开着时，把旁白三层降下来；设置窗全关掉，再还回去。
         """
         on = bool(self.cfg.get("force_topmost", True)) and not self._settings_open()
@@ -714,29 +636,36 @@ class Overlay:
 
     # ---------------- 右侧控制栏（退出 / 完成 / 拖动 / 缩放）
     def _rail_width(self):
-        return RAIL_W_EDIT if self.editing else RAIL_W_IDLE
+        # 平时是「齿轮 + ×」两格并排
+        return RAIL_W_EDIT if self.editing else RAIL_W_IDLE * 2
 
     def _rail_metrics(self):
         """控制栏的宽高、每一项的行位，以及分隔线的 y（没有就是 None）。
 
-        平时只留一个 ×（一条细窄的角标）；进入编辑后纵向排四行：
-        × → 完成 → 拖动 → 缩放。窗口压得很矮时收掉分隔线、行距收紧。
+        第一行永远是「齿轮 + ×」两格并排（齿轮在 × 左边，同一个样式）；
+        进入编辑后在下面竖排：完成 → 拖动 → 缩放。窗口压得很矮时收掉分隔线。
+        每项是 (key, text, y, h, x, w)。
         """
         if not self.editing:
-            return RAIL_W_IDLE, 24, [("close", "×", 0, 24)], None
+            w = RAIL_W_IDLE * 2
+            return w, 24, [("gear", "", 0, 24, 0, RAIL_W_IDLE),
+                           ("close", "×", 0, 24, RAIL_W_IDLE, RAIL_W_IDLE)], None
         compact = self.cfg["height"] < 150
         bh = 22 if compact else 26
+        w = RAIL_W_EDIT
+        half = w // 2
         rows, y = [], 0
-        rows.append(("close", "×", y, bh))
+        rows.append(("gear", "", y, bh, 0, half))
+        rows.append(("close", "×", y, bh, half, w - half))
         y += bh
         sep = None
         if not compact:
             sep = y + 3               # 给金色分隔线留出空档
             y += 9
         for key, text in (("done", "完成"), ("move", "拖动"), ("resize", "缩放")):
-            rows.append((key, text, y, bh))
+            rows.append((key, text, y, bh, 0, w))
             y += bh
-        return RAIL_W_EDIT, y, rows, sep
+        return w, y, rows, sep
 
     def _build_rail(self):
         """控制栏是单独一个小窗口。
@@ -804,10 +733,10 @@ class Overlay:
             if sep is not None:
                 tk.Frame(self.rail_body, bg=RAIL_EDGE, bd=0, highlightthickness=0
                          ).place(x=9, y=sep, width=max(6, w - 18), height=1)
-            for key, text, y, bh in rows:
+            for key, text, y, bh, bx, bw in rows:
                 if y >= h:
                     continue
-                self._rail_btn(key, text, y, min(bh, h - y), w)
+                self._rail_btn(key, text, y, min(bh, h - y), bw, bx)
             self._place_rail()
             self.rail.lift()
         except Exception as e:
@@ -827,31 +756,56 @@ class Overlay:
         except Exception:
             pass
 
-    def _rail_btn(self, key, text, y, h, w):
-        """一格按钮：深炭底、悬停亮起；「完成」用暖金底表示这是收尾动作。"""
+    def _rail_btn(self, key, text, y, h, w, x=0):
+        """一格按钮：深炭底、悬停亮起；「完成」用暖金底表示这是收尾动作。
+
+        「齿轮」那格不写字，画一个 T.gear 图标；配色与 × 完全一致
+        （常态象牙白、悬停参考红），看起来就是同一排里的两枚按钮。
+        """
         big = key == "close"
+        is_icon = key == "gear"
         base_bg = RAIL_DONE_BG if key == "done" else RAIL_BG
-        base_fg = RAIL_DONE_FG if key == "done" else RAIL_CLOSE if big else RAIL_INK
+        base_fg = (RAIL_DONE_FG if key == "done"
+                   else RAIL_CLOSE if (big or is_icon) else RAIL_INK)
         hover_bg = RAIL_DONE_HOVER if key == "done" else RAIL_HOVER
-        hover_fg = RAIL_CLOSE_HOVER if big else RAIL_INK_ON
+        hover_fg = RAIL_CLOSE_HOVER if (big or is_icon) else RAIL_INK_ON
         cur = {"move": "fleur", "resize": "size_nw_se"}.get(key, "hand2")
 
-        # 每格左右内缩 3、上下留 1，读起来像四枚独立的按钮，而不是一条色带
+        # 每格左右内缩 3、上下留 1，读起来像几枚独立的按钮，而不是一条色带
+        bw, bh = max(8, w - 6), max(6, h - 2)
         f = tk.Frame(self.rail_body, bg=base_bg, bd=0, highlightthickness=0,
                      cursor=cur)
-        f.place(x=3, y=y + 1, width=max(8, w - 6), height=max(6, h - 2))
-        lb = tk.Label(f, text=text, bg=base_bg, fg=base_fg,
-                      font=("Microsoft YaHei", 13 if big else 9,
-                            "bold" if big else "normal"),
-                      cursor=cur)
-        lb.place(relx=0.5, rely=0.5, anchor="center")
+        f.place(x=x + 3, y=y + 1, width=bw, height=bh)
 
-        def paint(bg, fg):
-            f.configure(bg=bg)
-            lb.configure(bg=bg, fg=fg)
+        if is_icon:
+            cv = tk.Canvas(f, width=bw, height=bh, bg=base_bg, bd=0,
+                           highlightthickness=0, cursor=cur)
+            cv.place(x=0, y=0)
 
-        act = {"close": self.quit_app, "done": self.toggle_edit}.get(key)
-        for wdg in (f, lb):
+            def paint(bg, fg):
+                f.configure(bg=bg)
+                cv.configure(bg=bg)
+                cv.delete("all")
+                T.gear(cv, bw // 2, bh // 2, min(9, bh // 2 - 1), fg, bg)
+
+            paint(base_bg, base_fg)
+            widgets = (f, cv)
+        else:
+            lb = tk.Label(f, text=text, bg=base_bg, fg=base_fg,
+                          font=("Microsoft YaHei", 13 if big else 9,
+                                "bold" if big else "normal"),
+                          cursor=cur)
+            lb.place(relx=0.5, rely=0.5, anchor="center")
+
+            def paint(bg, fg):
+                f.configure(bg=bg)
+                lb.configure(bg=bg, fg=fg)
+
+            widgets = (f, lb)
+
+        act = {"close": self.quit_app, "done": self.toggle_edit,
+               "gear": self.open_prompt_editor}.get(key)
+        for wdg in widgets:
             wdg.bind("<Enter>", lambda e: paint(hover_bg, hover_fg))
             wdg.bind("<Leave>", lambda e: paint(base_bg, base_fg))
             if act is not None:
@@ -886,7 +840,7 @@ class Overlay:
             self.root.quit()
         except Exception:
             pass
-        os._exit(0)              # 热键线程还挂在消息循环里，直接收掉
+        os._exit(0)              # 还有后台线程（日志/HTTP）在跑，直接收掉
 
     def setup_windows(self):
         apply_exstyle(self.root, self.cfg["click_through"])
@@ -975,94 +929,6 @@ class Overlay:
         except Exception:
             return False
 
-    # ---------------- 热键
-    def bind_hotkeys(self):
-        # 全局只占一个键：F8。其余功能都是 F8 面板里的按钮。
-        self.hotkeys = Hotkeys(self.root, {
-            VK_F8: self.open_prompt_editor,   # F8
-        })
-        self.hotkeys.start()
-        self._hk_last = 0.0          # 通道 B 上一次触发时间（去抖）
-        self._hk_started = time.time()
-        self._hk_revive = 0.0        # 通道 A 上一次重开时间
-        self._hk_tick_job = None
-        try:
-            admin = bool(ctypes.windll.shell32.IsUserAnAdmin())
-        except Exception:
-            admin = None
-        # 通道 B 不注册、不依赖消息投递：直接读桌面键状态。
-        # 游戏以管理员身份运行时，前台窗口的完整性级别高于本进程，
-        # Windows 会把通道 A 的 WM_HOTKEY 拦掉（表现为"点进游戏 F8 就没了"）；
-        # 读键状态不走消息队列，也不受这条限制。
-        print("[热键] 本进程管理员=%s · 通道 B（键状态轮询 40ms）已启动"
-              % ("是" if admin else "否"))
-        self.root.after(40, self._hotkey_tick)
-
-    def _hotkey_tick(self):
-        """40ms 一拍：取通道 A 的队列 + 读 F8 物理键状态。
-
-        两条通道并存，因为它们失效的场合不一样：
-          A. RegisterHotKey —— 最标准，但高权限窗口在前台时消息会被拦；
-          B. GetAsyncKeyState —— 直接读桌面按键状态，游戏前台时依然有效。
-        谁先到算谁的，400ms 内不重复触发。
-        """
-        try:
-            self._pump_hotkeys()
-            self._poll_f8_keystate()
-        except Exception:
-            traceback.print_exc()
-        try:
-            self._hk_tick_job = self.root.after(40, self._hotkey_tick)
-        except Exception:
-            self._hk_tick_job = None
-
-    def _pump_hotkeys(self):
-        hk = getattr(self, "hotkeys", None)
-        if hk is None:
-            return
-        # 通道 A 的线程要是意外退出，这里把它重开（退出原因写在日志里）
-        if not hk.is_alive() and getattr(hk, "registered", False):
-            if time.time() - self._hk_revive > 5:
-                self._hk_revive = time.time()
-                print("[热键] 通道 A 线程已停止，重新启动")
-                self.hotkeys = Hotkeys(self.root, dict(hk.bindings))
-                self.hotkeys.start()
-                hk = self.hotkeys
-        while hk.events:
-            vk = hk.events.pop(0)
-            cb = hk.bindings.get(vk)
-            if not cb:
-                continue
-            now = time.time()
-            if now - self._hk_last < 0.3:
-                continue               # 这一次按键通道 B 已经报过
-            self._hk_last = now
-            print("[热键] F8 → 设置台（通道 A · 前台=%s）" % _fg_info())
-            try:
-                cb()
-            except Exception:
-                traceback.print_exc()
-
-    def _poll_f8_keystate(self):
-        if time.time() - self._hk_started < 1.5:
-            return                     # 启动瞬间别把"一直按着"当成新按下
-        try:
-            st = int(ctypes.windll.user32.GetAsyncKeyState(VK_F8)) & 0xFFFF
-        except Exception:
-            return
-        # 0x8000 = 当前按下；0x0001 = 自上次查询以来被按过（短按也能抓到）
-        if not (st & 0x8001):
-            return
-        now = time.time()
-        if now - self._hk_last < 0.45:
-            return
-        self._hk_last = now
-        print("[热键] F8 → 设置台（通道 B 键状态 · 前台=%s）" % _fg_info())
-        try:
-            self.open_prompt_editor()
-        except Exception:
-            traceback.print_exc()
-
     def maybe_onboard(self):
         """第一次跑、还没填 key 的时候，直接把设置台弹出来。"""
         try:
@@ -1117,9 +983,9 @@ class Overlay:
     def _flash_front(self, win):
         """把刚打开（或重复点开）的设置窗顶到最前，之后自动交还层级。
 
-        设置窗不做长期置顶 —— 长期置顶会让 F8 面板和子页面互相盖。
+        设置窗不做长期置顶 —— 长期置顶会让设置台和子页面互相盖。
         但「打开那一刻必须能盖过游戏」：暗黑地牢在前台时，一个普通层的
-        Tk 窗口可能被压在后面，玩家看到的就是"F8 没反应"。
+        Tk 窗口可能被压在后面，玩家看到的就是"点了没反应"。
 
         所以：置顶 + 抢焦点，之后每 2 秒检查一次 —— 没焦点就降回普通层，
         一直用着就继续保持。任何时刻最多只有一个设置窗在上面。
@@ -1702,7 +1568,7 @@ class Overlay:
         return True, tr("%s 个 mod · 建于 %s\n%s") % (info.get("mod_count", 0),
                                                 info.get("built_at", "?"), why)
 
-    # ---------------- 设置台（F8）
+    # ---------------- 设置台
     def open_prompt_editor(self):
         if self._reuse("setup"):
             return
@@ -2112,7 +1978,7 @@ class Overlay:
             pass
 
         if not entries:
-            tk.Label(inner, text="记录会出现在这里：跑一段旁白，再按 F8 →「调试记录」刷新。",
+            tk.Label(inner, text="记录会出现在这里：跑一段旁白，再点齿轮 →「调试记录」刷新。",
                      bg=ui["bg"], fg=ui["dim"], font=T.body(10)
                      ).pack(pady=40, padx=20, anchor="w")
 
@@ -2633,8 +2499,7 @@ class Overlay:
     def poll(self):
         """每 160ms 一拍：只处理旁白文本。
 
-        热键在 _hotkey_tick（40ms）里，单独一条 after 链 —— 那一拍更密、
-        而且哪怕这里抛异常，也不能把 F8 一起带死。
+        单独一条 after 链，内部抛异常也只在日志里留痕，不会把刷新断掉。
         """
         try:
             self._poll_once()
@@ -2703,8 +2568,22 @@ class Overlay:
                         self.root.attributes("-alpha", 0.0)
                     if self._alive(self.txt_win):
                         self.txt_win.attributes("-alpha", 0.0)
+                    self._faded = True
                 except Exception:
                     pass
+        elif getattr(self, "_faded", False):
+            self._unfade()
+
+    def _unfade(self):
+        """从淡出状态回来。以前只设 0 不设回，开了淡出就再也看不见 —— 顺手修掉。"""
+        self._faded = False
+        try:
+            if self._alive(self.root):
+                self.root.attributes("-alpha", self.cfg["bg_alpha"])
+            if self._alive(self.txt_win):
+                self.txt_win.attributes("-alpha", self.cfg["text_alpha"])
+        except Exception:
+            pass
 
     def type_next(self):
         if not self.queue:
@@ -2758,7 +2637,7 @@ def main():
         ov.queue += DEMO_TEXT
     if args.duration:
         ov.root.after(int(args.duration * 1000), ov.root.destroy)
-    print("[覆盖窗] DarkestTalk 已启动 · 按 F8 打开设置")
+    print("[覆盖窗] DarkestTalk 已启动 · 点右上角齿轮打开设置")
     try:
         ov.root.mainloop()
     except KeyboardInterrupt:

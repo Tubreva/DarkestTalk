@@ -30,7 +30,7 @@ try:
 except Exception:                     # 单文件运行时也别崩
     VERSION, BUILD, TAG = "0.0", "", "v0.0"
 
-try:                                  # 界面语言（映射库状态这些文案会显示在 F8 里）
+try:                                  # 界面语言（映射库状态这些文案会显示在设置台里）
     import i18n
     i18n.init()
     from i18n import tr
@@ -157,7 +157,7 @@ def ensure_config():
     """第一次运行：把 config.example.json 复制成 config.json。
 
     以前要玩家自己改名，很多人卡在这一步。复制出来的文件里 api_key 是空的，
-    启动后会提示按 F8 填；绝不分发任何带 key 的配置。
+    启动后会提示在设置台里填；绝不分发任何带 key 的配置。
     """
     dst = os.path.join(DATA, "config.json")
     src = os.path.join(HERE, "config.example.json")
@@ -167,7 +167,7 @@ def ensure_config():
         return False
     try:
         shutil.copyfile(src, dst)
-        log("[配置] 已生成 config.json（api_key 为空，请按 F8 填写）")
+        log("[配置] 已生成 config.json（api_key 为空，请点旁白窗左侧齿轮填写）")
         return True
     except Exception as e:
         log("[配置] 生成 config.json 失败：%s" % e)
@@ -314,7 +314,7 @@ def main():
         _cfg = {}
     if not (_cfg.get("api_key") or "").strip():
         log("[配置] 还没填 api_key —— 现在只出事实卡，不会调用模型。")
-        log("       启动后按 F8 →「③ 覆盖窗」下面的接口栏，填 api_key 再点「保存并生效」。")
+        log("       启动后点旁白窗左侧齿轮 →「③ 覆盖窗」下面的接口栏，填 api_key 再点「保存并生效」。")
 
     # 每次启动换一份新日志：这样"运行日志"打开的一定是这一次，
     # 上一份留作 .prev，再早的直接删掉（out/ 不会越攒越大）。

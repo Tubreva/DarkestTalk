@@ -2933,7 +2933,7 @@ class Sink:
             f.write(text.rstrip() + "\n\n")
 
     def push_debug(self, scene, sys_p, user, output, cfg):
-        """把最近几次完整 prompt 落盘，供 F8 的调试窗查看。滚动保留 300 条。"""
+        """把最近几次完整 prompt 落盘，供设置台的调试窗查看。滚动保留 300 条。"""
         if not cfg.get("debug_on", True):
             return
         try:

@@ -341,19 +341,12 @@ class Launcher:
 
         self.tip = tk.Label(body,
                             text="启动后窗口会收起；再双击 exe 可停止。"
-                                 "游戏请用窗口化 / 无边框全屏，运行中按 F8 调设置。"
+                                 "游戏请用窗口化 / 无边框全屏，点旁白窗右上角的齿轮调设置。"
                                  "右上角地球仪可切换界面语言 / Language",
                             bg=T.BG, fg=T.DIM, font=T.body(9),
                             anchor="w", justify="left", wraplength=592)
         self.tip.place(x=24, y=372, width=592)
 
-        if NEED_ADMIN:
-            # 只有「源码运行 + 用户取消了 UAC」才走得到这里；
-            # 打包出来的 exe 带 requireAdministrator，启动即提权。
-            self.tip.configure(
-                text="⚠ 游戏以管理员身份运行，本工具没有提权，F8 在游戏里会失效。\n"
-                     "请关掉这个窗口，右键 DarkestTalk.exe →「以管理员身份运行」。",
-                fg="#d4232a")
 
         # 检查环境要跑几个解释器探针（约 1 秒），先把窗口显示出来再填
         self.status.configure(text="正在检查环境……", fg=T.DIM)
@@ -503,7 +496,7 @@ class Launcher:
         if key:
             self._row("api", "✓ 已填写", "ok")
         else:
-            self._row("api", "○ 还没填 —— 启动后按 F8，在「③ 覆盖窗」下面填", "warn")
+            self._row("api", "○ 还没填 —— 点旁白窗右上角齿轮，在「③ 覆盖窗」下面填", "warn")
 
         self._row("java", ("✓ 已安装" if self.java else
                            "○ 没装（名字会显示成 id，其他照常）"),
@@ -559,7 +552,7 @@ class Launcher:
             if not messagebox.askyesno(
                     "没找到游戏目录",
                     "没自动找到《暗黑地牢》的安装目录。\n\n"
-                    "还是要启动吗？（启动后按 F8 →「路径…」手动指一下）"):
+                    "还是要启动吗？（启动后点右上角齿轮 →「路径…」手动指一下）"):
                 return
 
         os.makedirs(OUT, exist_ok=True)
@@ -697,97 +690,7 @@ class Launcher:
             pass
 
 
-# ---------------- 权限
-ADMIN = None
-NEED_ADMIN = False
-
-
-def is_admin():
-    global ADMIN
-    if ADMIN is None:
-        try:
-            ADMIN = bool(ctypes.windll.shell32.IsUserAnAdmin())
-        except Exception:
-            ADMIN = False
-    return ADMIN
-
-
-def game_elevated():
-    """游戏是否以管理员身份运行。
-
-    判据：找得到「Darkest Dungeon」窗口，但 OpenProcess(PROCESS_QUERY_INFORMATION)
-    被拒（err=5）。普通权限进程读不了高完整性进程 —— 这就是最直接的证据。
-    """
-    u = ctypes.windll.user32
-    hit = []
-
-    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
-    def cb(h, _l):
-        if not u.IsWindowVisible(h):
-            return True
-        n = u.GetWindowTextLengthW(h)
-        if n <= 0:
-            return True
-        b = ctypes.create_unicode_buffer(n + 2)
-        u.GetWindowTextW(h, b, n + 2)
-        if "Darkest Dungeon" not in b.value:
-            return True
-        pid = ctypes.c_ulong()
-        u.GetWindowThreadProcessId(h, ctypes.byref(pid))
-        hp = ctypes.windll.kernel32.OpenProcess(0x0400, False, pid.value)
-        if not hp:
-            hit.append(h)
-        else:
-            ctypes.windll.kernel32.CloseHandle(hp)
-        return True
-
-    try:
-        u.EnumWindows(cb, 0)
-    except Exception:
-        return False
-    return bool(hit)
-
-
-def maybe_elevate():
-    """游戏以管理员运行时，自己也提权重启。
-
-    原因：Windows 的 UIPI —— 低完整性进程注册的全局热键，在高完整性窗口
-    处于前台时不会被投递。Steam 以管理员启动时游戏就是高完整性，
-    表现就是「桌面上按 F8 有效，点进游戏里就没了」。
-
-    返回 True 表示提权副本已经拉起来，当前这个普通权限的进程应当退出。
-    """
-    global NEED_ADMIN
-    if is_admin():
-        return False
-    if "--no-elevate" in sys.argv:
-        print("[权限] 跳过提权（--no-elevate）")
-        return False
-    if not game_elevated():
-        return False                 # 游戏没开，或者游戏本身就是普通权限
-
-    if getattr(sys, "frozen", False):
-        exe = sys.executable
-        params = list(sys.argv[1:])
-    else:
-        exe = sys.executable
-        params = [os.path.abspath(__file__)] + list(sys.argv[1:])
-    argline = " ".join('"%s"' % a if " " in a else a for a in params)
-    try:
-        r = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, argline, HERE, 1)
-    except Exception:
-        r = 0
-    if r > 32:
-        print("[权限] 游戏以管理员身份运行，已请求以管理员身份重启")
-        return True
-    NEED_ADMIN = True
-    print("[权限] 游戏以管理员身份运行，但提权被取消 —— F8 在游戏里会失效")
-    return False
-
-
 def main():
-    if maybe_elevate():
-        return                      # 提权副本已经在启动，这个普通权限的退出
     app = Launcher()
     app.win.mainloop()
     while getattr(app, "restart", False):    # 换语言后重建窗口
