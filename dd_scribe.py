@@ -980,6 +980,11 @@ class Scribe:
                 continue
             if h.get("dead") or (h.get("hp") is not None and h.get("hp") < 0):
                 continue
+            # status=1 是"正在出击"：人还在副本里，阵亡状态还没写进存档。
+            # 这一趟刚死的人在回城那一拍正好是这种 —— 如果这里放行，
+            # 结算/回城就会播报"刚死的人复活了"（凭空复活）。
+            if h.get("status") == 1:
+                continue
             # 名册如果还是"他死之前"那一份，就不能据此判断复活：
             # 刚看到死亡行、下一次解码还没发生时，名册里当然还是活着的。
             died_at = getattr(self, "_death_at", {}).get(str(g), 0)
@@ -1032,7 +1037,7 @@ class Scribe:
                     if not (nm and h.get("died")):
                         continue
                     cur = (self.roster.by_name or {}).get(nm)
-                    if cur and not cur.get("dead"):
+                    if cur and not cur.get("dead") and cur.get("status") != 1:
                         if nm not in out or cnum > out[nm]:
                             out[nm] = cnum
         return sorted(out.items(), key=lambda x: -x[1])
