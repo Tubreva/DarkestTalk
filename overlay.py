@@ -25,6 +25,7 @@ import urllib.error
 import urllib.request
 import threading
 import time
+import traceback
 import tkinter as tk
 from tkinter import font as tkfont
 import theme as T
@@ -183,18 +184,37 @@ class Hotkeys(threading.Thread):
     def __init__(self, root, bindings):
         super().__init__(daemon=True)
         self.root, self.bindings = root, bindings
+        # 热键线程只往这里塞 VK，回调交给主线程（见 Overlay.poll）。
+        # 以前是直接 self.root.after(0, cb) —— 后台线程碰 Tk 会抛
+        # RuntimeError: main thread is not in main loop，线程一死，F8 就永久失效
+        # （表现就是"刚打开能用，切到游戏再按就没反应"）。
+        self.events = []
 
     def run(self):
         user32 = ctypes.windll.user32
+        ok = 0
         for vk in self.bindings:
-            if not user32.RegisterHotKey(None, vk, self.MOD_NOREPEAT, vk):
-                print(tr("[热键] 注册失败（可能被占用）：VK=%s") % vk)
+            if user32.RegisterHotKey(None, vk, self.MOD_NOREPEAT, vk):
+                ok += 1
+            else:
+                print(tr("[热键] 注册失败（可能被别的程序占用）：VK=%s") % vk)
+        if ok:
+            print(tr("[热键] 已注册 %d 个全局热键（F8 = 设置台）") % ok)
         msg = wt.MSG()
-        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-            if msg.message == 0x0312:
-                cb = self.bindings.get(msg.wParam)
-                if cb:
-                    self.root.after(0, cb)
+        while True:
+            try:
+                r = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
+            except Exception:
+                break
+            if r <= 0:
+                break
+            if msg.message == 0x0312:          # WM_HOTKEY
+                try:
+                    vk = int(msg.wParam)
+                except Exception:
+                    continue
+                if vk in self.bindings:
+                    self.events.append(vk)     # 只入队，不碰 Tk
 
 
 
@@ -2457,6 +2477,19 @@ class Overlay:
 
     # ---------------- 文本流
     def poll(self):
+        # 全局热键：后台线程只负责收，回调在这里（主线程）执行。
+        # 别把这段挪回线程里 —— root.after 从后台线程调用会抛
+        # "main thread is not in main loop"，线程一死 F8 就再也不响应。
+        hk = getattr(self, "hotkeys", None)
+        if hk is not None:
+            while hk.events:
+                vk = hk.events.pop(0)
+                cb = hk.bindings.get(vk)
+                if cb:
+                    try:
+                        cb()
+                    except Exception:
+                        traceback.print_exc()
         self.load_cfg()
         # 手改 overlay.json 里的字号也能跟上（滑条改的中途不会走这条：值已经一致）
         try:

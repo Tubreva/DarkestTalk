@@ -5,7 +5,7 @@
 """
 
 APP_NAME = "DarkestTalk"
-VERSION = "0.2.6"
+VERSION = "0.2.7"
 BUILD = "2026-10-29"          # 打包日期（发布前改）
 STAGE = "beta"                # beta / stable
 
