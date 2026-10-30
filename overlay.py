@@ -480,15 +480,20 @@ class Overlay:
             self._start_anim()
 
     def _flush_queue(self):
-        """把缓冲的文本按「整行」交给排版 —— 不再一个字一个字往外吐。
+        """每次只放**一行**出去 —— 一行一行往上浮，而不是整段刷出来。
+
+        LLM 的回复是整段写进 live.txt 的。以前这里是「把所有到换行为止的内容
+        一次交给排版」，十几行拿到同一个出生时间、动画同时跑完，看起来就是
+        整段瞬间出现。现在每次只取第一行，剩下的等下一次 poll（160ms）——
+        节奏刚好，也不用额外开定时器。
 
         最后一行还没写完（没有换行）就先攒着，免得半句话闪一下；
-        但一直不出换行时（模型写成一大段），攒够 160 字也整段显示。
+        一直不出换行时（模型写成一大段），攒够 160 字才整行放下。
         """
         q = self.queue
         if not q:
             return
-        cut = q.rfind("\n")
+        cut = q.find("\n")
         if cut < 0:
             if len(q) < 160:
                 return
@@ -972,13 +977,40 @@ class Overlay:
         """
         self.wins[key] = win
         self.dialogs.append(win)
+        # 先藏起来：Toplevel 默认是白底，而这几十个控件要建几十毫秒，
+        # 这期间露出来的就是一块白窗 —— 用户看到的就是"闪一下白"。
+        # after(0) 排在本轮事件处理末尾：那时控件已经建完，再显示。
+        try:
+            win.withdraw()
+        except Exception:
+            pass
         self._sync_topmost()
-        self._flash_front(win)
         try:
             win.bind("<Destroy>", lambda e, w=win: self._on_dialog_destroy(e, w), add="+")
         except Exception:
             pass
+        try:
+            win.after(0, lambda w=win: self._reveal_dialog(w))
+        except Exception:
+            pass
         return win
+
+    def _reveal_dialog(self, win):
+        """构建完成后才把设置窗露出来：deiconify → 排版 → 顶到最前。"""
+        if not self._alive(win):
+            return
+        try:
+            win.deiconify()
+            win.update_idletasks()      # 先把首帧画出来
+        except Exception:
+            return
+        self._sync_topmost()
+        # 置顶 + 抢焦点放到下一拍：focus_force 会等窗口激活，
+        # 放在显示路径上会把"见到窗口"这件事拖后 200~300ms。
+        try:
+            win.after(20, lambda w=win: self._flash_front(w))
+        except Exception:
+            pass
 
     def _flash_front(self, win):
         """把刚打开（或重复点开）的设置窗顶到最前，之后自动交还层级。
@@ -1817,7 +1849,7 @@ class Overlay:
         # 这份库决定「游戏里的东西叫什么名字」：它必须跟当前启用的 mod 一致，
         # 否则会出现物品名对不上、人物名不对、甚至读到别人机器上的译名。
         sect(486, 268, "④ 知识库")
-        kb_line = tk.Label(body, text="", bg=ui["bg"], fg=ui["dim"],
+        kb_line = tk.Label(body, text="读取中……", bg=ui["bg"], fg=ui["dim"],
                            font=("Microsoft YaHei", 9), justify="left")
         kb_line.place(x=486, y=300)
 
@@ -1850,7 +1882,12 @@ class Overlay:
 
         btn(700, 352, 116, "重建知识库", kb_rebuild)
         btn(586, 352, 104, "路径…", self.open_paths)
-        kb_refresh()
+        # 知识库状态要读 manifest，第一次还要 import launch（约 70ms）。
+        # 放到窗口出来之后再做，不压在打开的那一瞬间。
+        try:
+            win.after(60, kb_refresh)
+        except Exception:
+            pass
 
         # 底部一行八颗，24 起到 836 收，间距统一 8
         btn(24, 534, 124, "保存并生效", save, primary=True)
