@@ -40,6 +40,9 @@ def main():
 
     cmd = [sys.executable, "-m", "PyInstaller",
            "--noconfirm", "--clean", "--onefile", "--windowed",
+           # 必须提权：Steam 以管理员运行时，游戏是高完整性进程，
+           # Windows 的 UIPI 会拦掉低权限进程注册的全局热键（F8 在游戏里失效）。
+           "--uac-admin",
            "--name", NAME,
            "--icon", ICON,
            "--distpath", os.path.join(HERE, "dist_exe"),

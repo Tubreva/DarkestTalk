@@ -85,6 +85,7 @@ WS_EX_LAYERED = 0x00080000
 WS_EX_TRANSPARENT = 0x00000020
 WS_EX_NOACTIVATE = 0x08000000
 KEY_COLOR = "#010203"
+VK_F8 = 0x77         # 全局热键：打开设置台
 ANIM_SEC = 0.26      # 一行文字「从下方滑入 + 淡入」的时长（秒）
 ANIM_PX = 16         # 起始时向下偏移的像素，滑到位后归零
 # SetWindowPos 的几颗常量：只改 Z 序，不动位置和大小、不抢焦点
@@ -178,6 +179,39 @@ def force_topmost(win, on=True):
         pass
 
 
+def _fg_info():
+    """当前前台窗口的「进程名 · 标题」，只用于日志。
+
+    读不到进程路径时写成「权限更高」——游戏以管理员身份运行时就是这种表现，
+    而这也正是全局热键被 Windows 拦掉的原因，日志里能一眼看出来。
+    """
+    try:
+        u = ctypes.windll.user32
+        hwnd = u.GetForegroundWindow()
+        n = u.GetWindowTextLengthW(hwnd)
+        buf = ctypes.create_unicode_buffer(n + 2)
+        u.GetWindowTextW(hwnd, buf, n + 2)
+        title = buf.value.strip()
+        pid = wt.DWORD(0)
+        u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        name = ""
+        h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid.value)  # QUERY_LIMITED
+        if h:
+            b = ctypes.create_unicode_buffer(1024)
+            size = wt.DWORD(1024)
+            if ctypes.windll.kernel32.QueryFullProcessImageNameW(
+                    h, 0, b, ctypes.byref(size)):
+                name = os.path.basename(b.value)
+            ctypes.windll.kernel32.CloseHandle(h)
+        else:
+            name = "权限更高的进程"
+        if len(title) > 24:
+            title = title[:24] + "…"
+        return "%s · %s" % (name or "?", title) if title else (name or "?")
+    except Exception:
+        return "?"
+
+
 class Hotkeys(threading.Thread):
     MOD_NOREPEAT = 0x4000
 
@@ -198,15 +232,18 @@ class Hotkeys(threading.Thread):
                 ok += 1
             else:
                 print(tr("[热键] 注册失败（可能被别的程序占用）：VK=%s") % vk)
+        self.registered = bool(ok)
         if ok:
-            print(tr("[热键] 已注册 %d 个全局热键（F8 = 设置台）") % ok)
+            print(tr("[热键] 通道 A 已注册 %d 个全局热键（F8 = 设置台）") % ok)
         msg = wt.MSG()
         while True:
             try:
                 r = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
             except Exception:
+                print("[热键] 通道 A 异常退出，主线程会重开")
                 break
             if r <= 0:
+                print("[热键] 通道 A 消息循环结束（GetMessageW=%s），主线程会重开" % r)
                 break
             if msg.message == 0x0312:          # WM_HOTKEY
                 try:
@@ -942,9 +979,89 @@ class Overlay:
     def bind_hotkeys(self):
         # 全局只占一个键：F8。其余功能都是 F8 面板里的按钮。
         self.hotkeys = Hotkeys(self.root, {
-            0x77: self.open_prompt_editor,   # F8
+            VK_F8: self.open_prompt_editor,   # F8
         })
         self.hotkeys.start()
+        self._hk_last = 0.0          # 通道 B 上一次触发时间（去抖）
+        self._hk_started = time.time()
+        self._hk_revive = 0.0        # 通道 A 上一次重开时间
+        self._hk_tick_job = None
+        try:
+            admin = bool(ctypes.windll.shell32.IsUserAnAdmin())
+        except Exception:
+            admin = None
+        # 通道 B 不注册、不依赖消息投递：直接读桌面键状态。
+        # 游戏以管理员身份运行时，前台窗口的完整性级别高于本进程，
+        # Windows 会把通道 A 的 WM_HOTKEY 拦掉（表现为"点进游戏 F8 就没了"）；
+        # 读键状态不走消息队列，也不受这条限制。
+        print("[热键] 本进程管理员=%s · 通道 B（键状态轮询 40ms）已启动"
+              % ("是" if admin else "否"))
+        self.root.after(40, self._hotkey_tick)
+
+    def _hotkey_tick(self):
+        """40ms 一拍：取通道 A 的队列 + 读 F8 物理键状态。
+
+        两条通道并存，因为它们失效的场合不一样：
+          A. RegisterHotKey —— 最标准，但高权限窗口在前台时消息会被拦；
+          B. GetAsyncKeyState —— 直接读桌面按键状态，游戏前台时依然有效。
+        谁先到算谁的，400ms 内不重复触发。
+        """
+        try:
+            self._pump_hotkeys()
+            self._poll_f8_keystate()
+        except Exception:
+            traceback.print_exc()
+        try:
+            self._hk_tick_job = self.root.after(40, self._hotkey_tick)
+        except Exception:
+            self._hk_tick_job = None
+
+    def _pump_hotkeys(self):
+        hk = getattr(self, "hotkeys", None)
+        if hk is None:
+            return
+        # 通道 A 的线程要是意外退出，这里把它重开（退出原因写在日志里）
+        if not hk.is_alive() and getattr(hk, "registered", False):
+            if time.time() - self._hk_revive > 5:
+                self._hk_revive = time.time()
+                print("[热键] 通道 A 线程已停止，重新启动")
+                self.hotkeys = Hotkeys(self.root, dict(hk.bindings))
+                self.hotkeys.start()
+                hk = self.hotkeys
+        while hk.events:
+            vk = hk.events.pop(0)
+            cb = hk.bindings.get(vk)
+            if not cb:
+                continue
+            now = time.time()
+            if now - self._hk_last < 0.3:
+                continue               # 这一次按键通道 B 已经报过
+            self._hk_last = now
+            print("[热键] F8 → 设置台（通道 A · 前台=%s）" % _fg_info())
+            try:
+                cb()
+            except Exception:
+                traceback.print_exc()
+
+    def _poll_f8_keystate(self):
+        if time.time() - self._hk_started < 1.5:
+            return                     # 启动瞬间别把"一直按着"当成新按下
+        try:
+            st = int(ctypes.windll.user32.GetAsyncKeyState(VK_F8)) & 0xFFFF
+        except Exception:
+            return
+        # 0x8000 = 当前按下；0x0001 = 自上次查询以来被按过（短按也能抓到）
+        if not (st & 0x8001):
+            return
+        now = time.time()
+        if now - self._hk_last < 0.45:
+            return
+        self._hk_last = now
+        print("[热键] F8 → 设置台（通道 B 键状态 · 前台=%s）" % _fg_info())
+        try:
+            self.open_prompt_editor()
+        except Exception:
+            traceback.print_exc()
 
     def maybe_onboard(self):
         """第一次跑、还没填 key 的时候，直接把设置台弹出来。"""
@@ -975,9 +1092,7 @@ class Overlay:
             if w.state() == "withdrawn":
                 w.deiconify()
             self._sync_topmost()         # 先把旁白层降下来，免得父窗口压住它
-            w.lift()
-            T.raise_win(w)
-            w.focus_force()
+            self._flash_front(w)
             print(tr("[窗口] 「%s」已经开着，抬到最前") % (w.title() or key))
         except Exception:
             pass
@@ -992,11 +1107,50 @@ class Overlay:
         self.wins[key] = win
         self.dialogs.append(win)
         self._sync_topmost()
+        self._flash_front(win)
         try:
             win.bind("<Destroy>", lambda e, w=win: self._on_dialog_destroy(e, w), add="+")
         except Exception:
             pass
         return win
+
+    def _flash_front(self, win):
+        """把刚打开（或重复点开）的设置窗顶到最前，之后自动交还层级。
+
+        设置窗不做长期置顶 —— 长期置顶会让 F8 面板和子页面互相盖。
+        但「打开那一刻必须能盖过游戏」：暗黑地牢在前台时，一个普通层的
+        Tk 窗口可能被压在后面，玩家看到的就是"F8 没反应"。
+
+        所以：置顶 + 抢焦点，之后每 2 秒检查一次 —— 没焦点就降回普通层，
+        一直用着就继续保持。任何时刻最多只有一个设置窗在上面。
+        """
+        try:
+            win.attributes("-topmost", True)
+            win.lift()
+            T.raise_win(win)
+            win.focus_force()
+        except Exception:
+            pass
+
+        def settle():
+            try:
+                if not self._alive(win):
+                    return
+                if win.focus_displayof() is not None:
+                    win.after(2000, settle)      # 还在用，继续保持
+                    return
+                win.attributes("-topmost", False)
+                win._flash_armed = False
+            except Exception:
+                pass
+
+        try:
+            if getattr(win, "_flash_armed", False):
+                return                            # 已经有一条 settle 链在守
+            win._flash_armed = True
+            win.after(2500, settle)
+        except Exception:
+            pass
 
     def _on_dialog_destroy(self, e, w):
         """最后一个设置窗关掉后，把旁白窗的置顶还回去。"""
@@ -2477,19 +2631,22 @@ class Overlay:
 
     # ---------------- 文本流
     def poll(self):
-        # 全局热键：后台线程只负责收，回调在这里（主线程）执行。
-        # 别把这段挪回线程里 —— root.after 从后台线程调用会抛
-        # "main thread is not in main loop"，线程一死 F8 就再也不响应。
-        hk = getattr(self, "hotkeys", None)
-        if hk is not None:
-            while hk.events:
-                vk = hk.events.pop(0)
-                cb = hk.bindings.get(vk)
-                if cb:
-                    try:
-                        cb()
-                    except Exception:
-                        traceback.print_exc()
+        """每 160ms 一拍：只处理旁白文本。
+
+        热键在 _hotkey_tick（40ms）里，单独一条 after 链 —— 那一拍更密、
+        而且哪怕这里抛异常，也不能把 F8 一起带死。
+        """
+        try:
+            self._poll_once()
+        except Exception:
+            # 一次异常不该让 after 链断掉：断了以后旁白就再也不刷新了
+            traceback.print_exc()
+        try:
+            self.root.after(160, self.poll)
+        except Exception:
+            pass
+
+    def _poll_once(self):
         self.load_cfg()
         # 手改 overlay.json 里的字号也能跟上（滑条改的中途不会走这条：值已经一致）
         try:
@@ -2548,7 +2705,6 @@ class Overlay:
                         self.txt_win.attributes("-alpha", 0.0)
                 except Exception:
                     pass
-        self.root.after(160, self.poll)
 
     def type_next(self):
         if not self.queue:
