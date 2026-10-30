@@ -85,9 +85,8 @@ WS_EX_LAYERED = 0x00080000
 WS_EX_TRANSPARENT = 0x00000020
 WS_EX_NOACTIVATE = 0x08000000
 KEY_COLOR = "#010203"
-ANIM_SEC = 0.5       # 一行文字「从下方滑入 + 淡入」的时长（秒）
-ANIM_PX = 16         # 起始时向下偏移的像素，滑到位后归零
-LINE_GAP_SEC = 1.0   # 相邻两行之间隔多久 —— 一秒一行，别急着往上顶
+CHAR_ANIM_SEC = 0.3  # 单个字「由暗到亮」的淡入时长（秒）
+ANIM_PX = 16         # 保留：旧的行滑入动画用，现在字只做颜色渐入
 # SetWindowPos 的几颗常量：只改 Z 序，不动位置和大小、不抢焦点
 HWND_TOPMOST = -1
 HWND_NOTOPMOST = -2
@@ -225,7 +224,11 @@ class Overlay:
         # 旁白缓冲：全文保留（_buf 只增不减），_lines 是排好版的行，
         # _partial 是最后那行还没排满的残行
         self._buf, self._lines, self._partial = "", [], ""
-        self._items, self._texts, self._rows = [], [], 0
+        # 每个字一个 Canvas item：_char_items[i][k] 是第 i 行第 k 个字，
+        # _char_born[i][k] 是它的出生时间（用来做 0.3 秒的由暗到亮）
+        self._char_items, self._row_texts, self._rows = [], [], 0
+        self._char_born, self._partial_born = [], []
+        self._last_append = 0.0
         self._job_relayout = None
 
         self._build_text_layer()
@@ -242,7 +245,6 @@ class Overlay:
         self.queue = ""
         self.typing = False
         self._lines = getattr(self, "_lines", [])
-        self._line_born = []          # 每行的「出生时间」，用来做由下向上渐入
         self._anim_job = None
         self.last_change = time.time()
         self._started_at = time.time()
@@ -399,7 +401,9 @@ class Overlay:
         self.text = tk.Canvas(self.txt_win, bd=0, highlightthickness=0,
                               bg=KEY_COLOR, cursor="arrow")
         self.text.pack(fill="both", expand=True)
-        self._items, self._texts, self._rows = [], [], 0
+        self._char_items, self._row_texts, self._rows = [], [], 0
+        self._char_born, self._partial_born = [], []
+        self._last_append = 0.0
         self.apply_geometry()
         self._relayout()               # 缓冲里已有的文字（如重建之前收到的）立刻补画
 
@@ -466,63 +470,29 @@ class Overlay:
     def _append_text(self, chunk):
         """追加一小段并重画。全文都留着（self._buf 只增不减）。
 
-        新排出来的行会打上出生时间，由 _render 做「从下方滑入 + 淡入」。
+        逐字记出生时间：_render 会让每个字在 CHAR_ANIM_SEC 里由暗到亮。
         """
         if not chunk:
             return
         self._buf += chunk
         w, _ = self._text_area()
-        n0 = len(self._lines)
         self._partial = self._wrap_into(self._partial + chunk, max(40, w - 2),
                                         self._lines)
         now = time.time()
-        while len(self._line_born) < len(self._lines):
-            self._line_born.append(now)
+        # 新排出来的整行：这一行的字都从这一刻开始渐入
+        while len(self._char_born) < len(self._lines):
+            self._char_born.append([now] * len(self._lines[len(self._char_born)]))
+        # 残行（还没排满的那行）长度会变：多退少补，只给新字记时间
+        pb = self._partial_born
+        if len(pb) > len(self._partial):
+            del pb[len(self._partial):]
+        pb.extend([now] * (len(self._partial) - len(pb)))
+        self._last_append = now
         self._render()
-        if len(self._lines) > n0:
-            self._start_anim()
-
-    def _flush_queue(self):
-        """一秒放**一行**出去 —— 一行一行往上浮，而不是整段刷出来。
-
-        LLM 的回复是整段写进 live.txt 的。如果一次全推给排版，十几行会拿到
-        同一个出生时间、动画同时跑完，看起来就是整段瞬间出现。
-
-        节奏由 LINE_GAP_SEC 控制：poll 是 160ms 一拍，所以实际间隔落在
-        1.0~1.16 秒之间 —— 一秒一行，读完上一句才有下一句。
-
-        最后一行还没写完（没有换行）就先攒着，免得半句话闪一下；
-        一直不出换行时（模型写成一大段），攒够 160 字才整行放下。
-        """
-        q = self.queue
-        if not q:
-            return
-        # 行首的空行先剥掉：卡片之间常带 \n\n，它们既不该占版面，
-        # 也不该占掉这一秒的节奏（否则每行会变成两秒）。
-        i = 0
-        while i < len(q) and q[i] in "\r\n":
-            i += 1
-        if i:
-            q = q[i:]
-            self.queue = q
-            if not q:
-                return
-        now = time.time()
-        if now < getattr(self, "_next_line_at", 0.0):
-            return
-        cut = q.find("\n")
-        if cut < 0:
-            if len(q) < 160:
-                return
-            self.queue = ""
-            self._append_text(q)
-        else:
-            self.queue = q[cut + 1:]
-            self._append_text(q[:cut + 1])
-        self._next_line_at = now + LINE_GAP_SEC
+        self._start_anim()
 
     def _start_anim(self):
-        """有行动画没跑完就起一个 16ms 的重绘循环（≈60fps）。"""
+        """有字还在渐入就起一个 16ms 的重绘循环（≈60fps）。"""
         if getattr(self, "_anim_job", None):
             return
         try:
@@ -533,9 +503,8 @@ class Overlay:
     def _anim_tick(self):
         self._anim_job = None
         self._render()
-        now = time.time()
-        live = any(now - b < ANIM_SEC for b in self._line_born[-14:] if b)
-        if live:
+        # 字还在陆续到达时循环就继续；停手 0.3 秒后自然结束
+        if time.time() - getattr(self, "_last_append", 0) < CHAR_ANIM_SEC + 0.06:
             try:
                 self._anim_job = self.root.after(16, self._anim_tick)
             except Exception:
@@ -549,8 +518,10 @@ class Overlay:
         w, _ = self._text_area()
         self._lines = []
         self._partial = self._wrap_into(self._buf, max(40, w - 2), self._lines)
-        self._line_born = [0] * len(self._lines)   # 重排后老内容不再重放动画
-        self._items, self._texts, self._rows = [], [], 0
+        # 重排后老内容不再重放动画：出生时间全设 0（按"早已完成"处理）
+        self._char_born = [[0] * len(ln) for ln in self._lines]
+        self._partial_born = [0] * len(self._partial)
+        self._char_items, self._row_texts, self._rows = [], [], 0
         try:
             self.text.delete("all")
         except tk.TclError:
@@ -571,7 +542,12 @@ class Overlay:
             self._job_relayout = None
 
     def _render(self):
-        """只画窗口里放得下的最后几行 —— 和字数无关，恒定开销。"""
+        """把窗口里放得下的最后几行画出来。
+
+        每个字一个 Canvas item：新字在 CHAR_ANIM_SEC 里由暗到亮
+        （Canvas 没有透明度，用颜色插值近似）。画完的字保持正文色，
+        不再重画 —— 开销只跟「可见行数 × 每行字数」有关，跟全文长度无关。
+        """
         cv = self.text
         if not self._alive(cv):
             return
@@ -587,47 +563,74 @@ class Overlay:
         if self._partial:
             lines = lines + [self._partial]
         tail = lines[-rows:]
-        if len(tail) != len(self._items):
-            try:
-                cv.delete("all")
-                self._items = [cv.create_text(0, i * ls, text=ln, anchor="nw",
-                                              fill=self.cfg["fg"], font=self.f)
-                               for i, ln in enumerate(tail)]
-            except tk.TclError:
-                self._items, self._texts = [], []
+        if tail != self._row_texts:
+            old = self._row_texts
+            self._row_texts = list(tail)
+            if not self._sync_char_items(tail, ls, old):
                 return
-            self._texts = list(tail)
-            self._rows = rows
+        if not self._char_items:
             return
-        # 逐行动画：新行从下方滑入并淡入；Canvas 没有透明度，用颜色插值近似
+
         now = time.time()
-        base = len(lines) - len(tail)
-        born = self._line_born
         fg = self.cfg["fg"]
+        base = len(lines) - len(tail)
         for i, ln in enumerate(tail):
-            if self._texts[i] != ln:
-                try:
-                    cv.itemconfigure(self._items[i], text=ln)
-                except tk.TclError:
-                    return
-                self._texts[i] = ln
-            idx = base + i
-            b = born[idx] if 0 <= idx < len(born) else 0
-            t = (now - b) / ANIM_SEC if b else 2.0
-            if t < 1.0:
-                e = 1 - (1 - max(0.0, t)) ** 3      # 末尾减速
-                try:
-                    cv.coords(self._items[i], 0, i * ls + (1 - e) * ANIM_PX)
-                    cv.itemconfigure(self._items[i],
-                                     fill=T._lerp(KEY_COLOR, fg, 0.15 + 0.85 * e))
-                except tk.TclError:
-                    return
+            if 0 <= base + i < len(self._char_born):
+                borns = self._char_born[base + i]
             else:
-                try:
-                    cv.coords(self._items[i], 0, i * ls)
-                    cv.itemconfigure(self._items[i], fill=fg)
-                except tk.TclError:
-                    return
+                borns = self._partial_born
+            items = self._char_items[i] if i < len(self._char_items) else []
+            for k in range(min(len(ln), len(items))):
+                b = borns[k] if k < len(borns) else 0
+                t = (now - b) / CHAR_ANIM_SEC if b else 2.0
+                if t < 1.0:
+                    e = 1 - (1 - max(0.0, t)) ** 3      # 末尾减速
+                    try:
+                        cv.itemconfigure(
+                            items[k],
+                            fill=T._lerp(KEY_COLOR, fg, 0.08 + 0.92 * e))
+                    except tk.TclError:
+                        return
+
+    def _sync_char_items(self, tail, ls, old):
+        """让每行的字 items 跟上 tail：只重建真正变了的那几行。
+
+        打字时每来一个字只有最后一行变，重建一行三十来个 item 大约 3ms，
+        远小于 22ms 的吐字间隔；行数变了（滚动）才整屏重来。
+        """
+        if len(old) != len(tail):
+            self._char_items = []
+            try:
+                self.text.delete("all")
+            except tk.TclError:
+                return False
+            for i, ln in enumerate(tail):
+                self._rebuild_row(i, ln, ls)
+            return True
+        for i, ln in enumerate(tail):
+            if i >= len(old) or ln != old[i]:
+                self._rebuild_row(i, ln, ls)
+        return True
+
+    def _rebuild_row(self, i, ln, ls):
+        """重建第 i 行的字 items：删掉旧的，按字宽重新摆。"""
+        cv = self.text
+        while len(self._char_items) <= i:
+            self._char_items.append([])
+        for it in self._char_items[i]:
+            try:
+                cv.delete(it)
+            except tk.TclError:
+                pass
+        row, x = [], 0.0
+        try:
+            for ch in ln:
+                row.append(cv.create_text(x, i * ls, text=ch, anchor="nw",
+                                          fill=self.cfg["fg"], font=self.f))
+                x += self.f.measure(ch)
+        except tk.TclError:
+            row = []
+        self._char_items[i] = row
 
     def set_font_size(self, size, defer=True):
         """字号滑条：立即生效（重排 + 重画），写回文件由 save() 负责。
@@ -2612,9 +2615,10 @@ class Overlay:
                 if self._alive(self.txt_win):
                     self.txt_win.deiconify()
 
-        if self.queue:
-            # 整行显示 + 逐行渐入，不再逐字打字（打字机在长句上既慢又抢注意力）
-            self._flush_queue()
+        if self.queue and not self.typing:
+            # 打字机：一个字一个字出来，每个字自己 0.3 秒由暗到亮
+            self.typing = True
+            self.type_next()
 
         if self.cfg["fade_after_sec"] > 0 and not self.queue:
             if time.time() - self.last_change > self.cfg["fade_after_sec"]:
