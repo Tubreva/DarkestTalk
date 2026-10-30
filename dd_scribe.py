@@ -732,6 +732,7 @@ class Scribe:
         self.dead_guids = set()   # 本次运行里已经播报过阵亡的 guid（防止重复）
         self.known_dead = set()   # 启动时就在墓园里的 guid：他们"活过来"要单独播报
         self._death_at = {}       # guid -> 看到死亡行的本地时间，防"用死前名册判复活"
+        self._death_week = {}     # guid -> 死亡时是第几周：死亡当周不可能复活
         self.death_log = []       # [{guid,name,class,t}]，结算时兜底用
         # 瞬时事件（濒死 / 崩溃 / 美德）：报一次就记在这里，后面不再重复
         self.pending_effects = []
@@ -961,6 +962,14 @@ class Scribe:
                            if h.get("dead")}
         return len(self.known_dead)
 
+    def _cur_week_int(self):
+        """当前是第几周（战役记录里最大的章节号）。拿不到就当 0。"""
+        try:
+            k = self.campaign.latest_chapter() if getattr(self, "campaign", None) else None
+            return int(k) if k is not None else 0
+        except Exception:
+            return 0
+
     def reconcile_dead(self, notify=False):
         """名册说"他又活了" → 撤销阵亡标记。
 
@@ -984,6 +993,12 @@ class Scribe:
             # 这一趟刚死的人在回城那一拍正好是这种 —— 如果这里放行，
             # 结算/回城就会播报"刚死的人复活了"（凭空复活）。
             if h.get("status") == 1:
+                continue
+            # 死亡当周不可能复活：墓园事件只会让"早就进了墓地的人"回来，
+            # 死在当周的人要等到之后的某一周才有机会。这里拿死亡时的周数
+            # 和当前周比，死了还没跨周的一律不算。
+            dw = getattr(self, "_death_week", {}).get(str(g), 0)
+            if dw and dw >= self._cur_week_int():
                 continue
             # 名册如果还是"他死之前"那一份，就不能据此判断复活：
             # 刚看到死亡行、下一次解码还没发生时，名册里当然还是活着的。
@@ -1549,6 +1564,7 @@ class Scribe:
             return
         self.dead_guids.add(guid)
         self._death_at[guid] = time.time()
+        self._death_week[guid] = self._cur_week_int()
         cls = info.get("class") or cls_name
         nm = info.get("name") or name
         self.death_log.append({"guid": guid, "name": nm,
@@ -2028,7 +2044,7 @@ class Scribe:
                         # 游戏自带那句「归来」文案会把四个人名字都填进去，
                         # 死了的那个也会写成"满载而归"。有人没回来时改用手写的：
                         alive = [n for n in names if n not in dead]
-                        line = "%s 回来了，但 %s 没能回来" % (
+                        line = "%s 回到了镇上；%s 阵亡" % (
                             "、".join(alive) or "队伍", "、".join(dead))
                         if v.get("success") is False:
                             line += "（这一趟没办成）"
@@ -2046,7 +2062,7 @@ class Scribe:
                      if n not in (pending.get("deaths") or [])]
             dead = list(pending.get("deaths") or [])
             if dead:
-                line = "%s 回来了，但 %s 没能回来" % (
+                line = "%s 回到了镇上；%s 阵亡" % (
                     "、".join(alive) or "队伍", "、".join(dead))
             else:
                 line = "%s 回来了" % ("、".join(alive) or "队伍")
@@ -2169,6 +2185,25 @@ class Scribe:
         for d in (getattr(self, "death_log", []) or []):
             if d.get("name") and d["name"] not in deaths:
                 deaths.append(d["name"])
+        # 墓地里的人就是死了：本趟队伍里 roster.status=3 的一个不落都写进来。
+        # 不依赖日志有没有抓到那一行 —— 有的死发生在工具没跟到的时刻。
+        for g in sorted(party):
+            h = self.roster.heroes.get(str(g))
+            if h and h.get("status") == 3:
+                nm = h.get("name")
+                if nm and nm not in deaths:
+                    deaths.append(nm)
+        # 队伍集合会被"阵亡即摘除"缩水（死了的人不在 party 里了），
+        # 所以再用出发时的名册兜一遍：出发时还活着、现在 status=3，
+        # 就是这一趟死的。两段都跑，靠 names 去重。
+        for g, b in (base or {}).items():
+            if b.get("dead"):
+                continue                  # 出发时就已经在墓地，跟这趟无关
+            h = self.roster.heroes.get(str(g))
+            if h and h.get("status") == 3:
+                nm = h.get("name")
+                if nm and nm not in deaths:
+                    deaths.append(nm)
         # 记录里的 died 只在"整支队伍完全一致"时采信：上周同一地牢同一任务、
         # 人员还高度重合的话，那条记录会把上周的死算到这一趟头上。
         rec_party = set(meta.get("party") or [])
@@ -2192,14 +2227,14 @@ class Scribe:
 
         # 任务结果：把"有没有人没回来"直接写进这一句，不留空让模型自己编
         if reason == "return" and not known:
-            result = ("任务结束，无人死亡" if not deaths
-                      else "任务结束，但是 %s 死亡" % "、".join(deaths[:6]))
+            result = ("任务结束，无人阵亡" if not deaths
+                      else "任务结束，%s 阵亡" % "、".join(deaths))
         elif success:
-            result = ("任务完成，无人死亡" if not deaths
-                      else "任务完成，但是 %s 死亡" % "、".join(deaths[:6]))
+            result = ("任务完成，无人阵亡" if not deaths
+                      else "任务完成，%s 阵亡" % "、".join(deaths))
         else:
-            result = ("任务未完成，无人死亡" if not deaths
-                      else "任务未完成，死亡 %s" % "、".join(deaths[:6]))
+            result = ("任务未完成，无人阵亡" if not deaths
+                      else "任务未完成，%s 阵亡" % "、".join(deaths))
         return {"kind": "settlement", "t": ts, "party": self.party_context(),
                 "camp_inline": getattr(self, "_camp_inline", None),
                 "party_names": (party_names_now or (meta.get("party") or [])),
