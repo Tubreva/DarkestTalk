@@ -85,8 +85,9 @@ WS_EX_LAYERED = 0x00080000
 WS_EX_TRANSPARENT = 0x00000020
 WS_EX_NOACTIVATE = 0x08000000
 KEY_COLOR = "#010203"
-ANIM_SEC = 0.26      # 一行文字「从下方滑入 + 淡入」的时长（秒）
+ANIM_SEC = 0.5       # 一行文字「从下方滑入 + 淡入」的时长（秒）
 ANIM_PX = 16         # 起始时向下偏移的像素，滑到位后归零
+LINE_GAP_SEC = 1.0   # 相邻两行之间隔多久 —— 一秒一行，别急着往上顶
 # SetWindowPos 的几颗常量：只改 Z 序，不动位置和大小、不抢焦点
 HWND_TOPMOST = -1
 HWND_NOTOPMOST = -2
@@ -245,6 +246,7 @@ class Overlay:
         self._anim_job = None
         self.last_change = time.time()
         self._started_at = time.time()
+        self._next_line_at = 0.0     # 下一行最早什么时候放（一秒一行）
         self.root.after(180, self.poll)
 
     # ---------------- 配置
@@ -439,7 +441,8 @@ class Overlay:
             if ch == "\r":             # CRLF 的 \r 直接丢掉，免得每行尾巴多一个空位
                 continue
             if ch == "\n":
-                out.append(cur)
+                if cur:                # 空行不占位：连续换行只当一次
+                    out.append(cur)
                 cur, w = "", 0.0
                 continue
             cw = self._char_w(ch)
@@ -480,12 +483,13 @@ class Overlay:
             self._start_anim()
 
     def _flush_queue(self):
-        """每次只放**一行**出去 —— 一行一行往上浮，而不是整段刷出来。
+        """一秒放**一行**出去 —— 一行一行往上浮，而不是整段刷出来。
 
-        LLM 的回复是整段写进 live.txt 的。以前这里是「把所有到换行为止的内容
-        一次交给排版」，十几行拿到同一个出生时间、动画同时跑完，看起来就是
-        整段瞬间出现。现在每次只取第一行，剩下的等下一次 poll（160ms）——
-        节奏刚好，也不用额外开定时器。
+        LLM 的回复是整段写进 live.txt 的。如果一次全推给排版，十几行会拿到
+        同一个出生时间、动画同时跑完，看起来就是整段瞬间出现。
+
+        节奏由 LINE_GAP_SEC 控制：poll 是 160ms 一拍，所以实际间隔落在
+        1.0~1.16 秒之间 —— 一秒一行，读完上一句才有下一句。
 
         最后一行还没写完（没有换行）就先攒着，免得半句话闪一下；
         一直不出换行时（模型写成一大段），攒够 160 字才整行放下。
@@ -493,15 +497,29 @@ class Overlay:
         q = self.queue
         if not q:
             return
+        # 行首的空行先剥掉：卡片之间常带 \n\n，它们既不该占版面，
+        # 也不该占掉这一秒的节奏（否则每行会变成两秒）。
+        i = 0
+        while i < len(q) and q[i] in "\r\n":
+            i += 1
+        if i:
+            q = q[i:]
+            self.queue = q
+            if not q:
+                return
+        now = time.time()
+        if now < getattr(self, "_next_line_at", 0.0):
+            return
         cut = q.find("\n")
         if cut < 0:
             if len(q) < 160:
                 return
             self.queue = ""
             self._append_text(q)
-            return
-        self.queue = q[cut + 1:]
-        self._append_text(q[:cut + 1])
+        else:
+            self.queue = q[cut + 1:]
+            self._append_text(q[:cut + 1])
+        self._next_line_at = now + LINE_GAP_SEC
 
     def _start_anim(self):
         """有行动画没跑完就起一个 16ms 的重绘循环（≈60fps）。"""
