@@ -257,10 +257,11 @@ class Overlay:
         self.root.after(150, self.bind_hotkeys)
         self.root.after(1500, self.maybe_onboard)
 
-        self.offset = 0
+        self.offset = None            # None = 首轮 poll 时才对齐（见 poll）
         self.queue = ""
         self.typing = False
         self.last_change = time.time()
+        self._started_at = time.time()
         self.root.after(180, self.poll)
 
     # ---------------- 配置
@@ -2396,8 +2397,19 @@ class Overlay:
             size = os.path.getsize(path)
         except OSError:
             size = 0
+        if self.offset is None:
+            # 首轮：文件如果早于本次启动（>10 秒没动过），那就是上一次会话留下的旁白，
+            # 直接跳到末尾 —— 否则会把昨晚整场的内容从头重播一遍（逐字，几十秒停不下来）。
+            try:
+                stale = os.path.getmtime(path) < self._started_at - 10
+            except OSError:
+                stale = True
+            self.offset = size if stale else 0
+            if stale and size:
+                print(tr("[覆盖窗] 跳过上一次遗留的旁白（%d 字节）") % size)
         if size < self.offset:
-            self.offset = 0
+            # 文件被重写 / 被 dd_scribe 清空：跟到新末尾，别倒回去重读
+            self.offset = size
         if size > self.offset:
             with open(path, "rb") as f:
                 f.seek(self.offset)
@@ -2405,6 +2417,11 @@ class Overlay:
                 self.offset = f.tell()
             self.queue += chunk.decode("utf-8", errors="replace")
             self.last_change = time.time()
+            if len(self.queue) > 6000:
+                # 一次追进来太多（文件被整段重写）：只留最后一段，
+                # 否则逐字播放会把窗口占住好几分钟，看起来像"停不下来"
+                print(tr("[覆盖窗] 积压 %d 字，只播放最后 3000 字") % len(self.queue))
+                self.queue = self.queue[-3000:]
             if self._alive(self.root) and self.root.state() == "withdrawn":
                 self.root.deiconify()
                 if self._alive(self.txt_win):

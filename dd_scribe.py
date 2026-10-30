@@ -3629,7 +3629,18 @@ def main():
                 break
             size = os.path.getsize(args.log)
             if size < offset:
-                offset, buf = 0, b""
+                # 日志变短 = 被轮转 / 游戏重启重写了。以前这里 offset 归零，
+                # 等于把整份 app.log（实测 184MB）当成新事件重放一遍，
+                # 几十上百张卡连着往外冒。现在直接跳到新末尾，只跟之后的新行。
+                print("[跟随] 日志变短（%d → %d 字节，可能轮转或游戏重启），跳到末尾，不倒读"
+                      % (offset, size))
+                offset, buf = size, b""
+            # 一次最多追 4MB：落后太多时只补最后一段，避免把陈年日志当新事件
+            catch_up = (size - offset) > 4 * 1024 * 1024
+            if catch_up:
+                print("[跟随] 落后 %d MB，只追最后 4 MB（更早的跳过，不重放）"
+                      % ((size - offset) // 1048576))
+                offset = size - 4 * 1024 * 1024
             if size > offset:
                 with open(args.log, "rb") as f:
                     f.seek(offset)
@@ -3654,10 +3665,18 @@ def main():
                                 traceback.print_exc()
                             # 这一行产生的卡马上发：以前是整块读完再 drain，
                             # 一批里要是落了三件事，就会攒成三张同时冒出来。
-                            if scribe.scene_queue:
+                            if scribe.scene_queue and not catch_up:
                                 drain()
                     buf = text[cut + 1:].encode("utf-8")
-                drain()
+                if catch_up:
+                    # 追赶历史时只更新内部状态，不往外播：
+                    # 这些是几小时前的事，重播只会刷屏
+                    n = len(scribe.scene_queue)
+                    scribe.scene_queue.clear()
+                    if n:
+                        print("[跟随] 追赶期间跳过 %d 张历史卡（不重播）" % n)
+                else:
+                    drain()
             if watch is not None and cfg.get("curio_on", True):
                 watch.party_guids = {g for (g, c) in scribe.heroes_in_raid}
                 try:
