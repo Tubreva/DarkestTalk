@@ -689,13 +689,20 @@ def write_knowledge(pack, zh, heroes, monsters, diseases=None):
 
 
 
-def write_diseases(pack, game, order=None, roots=None):
+def write_diseases(pack, game, order=None, roots=None, kb=None):
     """疾病在存档里就是一个 quirk，只能靠 quirk_library.json 的 is_disease 标记区分。
 
     roots 传进来时按它扫（本体 → DLC → 启用的 mod，含创意工坊），
     和知识库用的是同一批目录；这样 diseases.json 与 diseases.md 覆盖的是同一批疾病，
     不会出现「知识库里查得到、队伍档案里却当成怪癖」的错位。
+
+    kb 传进来时直接落盘（dict：id → 类型/说明/提示/效果），和 diseases.md 同源。
+    队伍档案里「健康状态：患病「…」」后面那句（疾病：…）就是从这里读的。
     """
+    out = os.path.join(pack, "diseases.json")
+    if kb is not None:
+        json.dump(kb, open(out, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+        return len(kb)
     found = set()
     if roots:
         qdirs = [os.path.join(root, "shared", "quirk") for root, _tag in roots]
@@ -728,7 +735,6 @@ def write_diseases(pack, game, order=None, roots=None):
             for qid, q in items:
                 if isinstance(q, dict) and qid and q.get("is_disease"):
                     found.add(str(qid))
-    out = os.path.join(pack, "diseases.json")
     json.dump(sorted(found), open(out, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     return len(found)
 
@@ -930,7 +936,7 @@ def main():
         "mods": [] if everything else sorted(steam | local),
         "tables": len(files),
         "entries_zh": len(zh),
-        "schema": 6,
+        "schema": 7,
         "heroes": len(heroes),
         "monsters": len(monsters),
     }
@@ -952,7 +958,7 @@ def main():
     print("[输出] %s  敌人 %d 个" % (p_mon, len(monsters)))
     tn, te = write_trinkets(args.pack, args.game, zh, raw)
     print("[输出] %s/trinkets.json  饰品 %d 个（其中 %d 个带效果文本）" % (args.pack, tn, te))
-    dn = write_diseases(args.pack, args.game, raw, roots=roots)
+    dn = write_diseases(args.pack, args.game, raw, roots=roots, kb=diseases)
     print("[输出] %s/diseases.json  疾病 %d 条" % (args.pack, dn))
     ks = write_knowledge(args.pack, zh, heroes, monsters, diseases)
     print("[输出] %s/knowledge/  英雄%d 疾病%d 敌人%d 物品%d"

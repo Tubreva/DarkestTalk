@@ -729,6 +729,7 @@ class Scribe:
         self.curio_watch = None   # 由 main 注入：奇物互动探测器
         self.state_path = None
         self.diseases = set()
+        self.disease_notes = {}   # id -> {cls, effects, tip, name}，给「健康状态」补注释
         self.dead_guids = set()   # 本次运行里已经播报过阵亡的 guid（防止重复）
         self.known_dead = set()   # 启动时就在墓园里的 guid：他们"活过来"要单独播报
         self._death_at = {}       # guid -> 看到死亡行的本地时间，防"用死前名册判复活"
@@ -1416,7 +1417,8 @@ class Scribe:
                                tuple(p.get("trinket_ids") or ())) for p in ctx)
         if sig == self._pack_sig:
             return self._pack_text
-        lines, used = party_pack(ctx, self.loc, self.diseases, kind=kind)
+        lines, used = party_pack(ctx, self.loc, self.diseases, kind=kind,
+                                 notes=self.disease_notes)
         self._pack_sig = sig
         self._pack_text = "\n".join(lines)
         if self._pack_text:
@@ -2355,7 +2357,7 @@ def _is_mechanical(t):
                                 "属性", "提升", "降低"))
 
 
-def party_pack(ctx, loc, diseases=(), kind=""):
+def party_pack(ctx, loc, diseases=(), kind="", notes=None):
     """这一趟出击的几个人：姓名、职业介绍、全部怪癖、疾病、随身装备。
 
     数据分三类，更新频率完全不同，所以这里是"每次现算"，而不是进场时拍一张照片：
@@ -2395,7 +2397,7 @@ def party_pack(ctx, loc, diseases=(), kind=""):
         for qid in (p.get("quirk_ids") or []):
             name = loc.quirk(qid)
             if qid in diseases:
-                ill.append(name)
+                ill.append((qid, name))
                 continue
             # 怪癖全收：哪怕本地化里没有描述，名字本身就够用（「风湿病」「淫纹：色欲」）。
             # 只有纯数值描述（+15精准、-33%疾病抗性）不带进来，它会和
@@ -2406,8 +2408,32 @@ def party_pack(ctx, loc, diseases=(), kind=""):
             quirks.append("%s「%s」" % (name, d) if d else name)
         if ill:
             # "病：哥布林族" 这种写法会被模型当成"正在和哥布林打交道"，
-            # 于是走廊里凭空打起来。写成"健康状态：患病「…」"才不会被误读成阵营。
-            bits.append("健康状态：患病" + "".join("「%s」" % x for x in ill))
+            # 于是走廊里凭空打起来。写成"健康状态：患病「…」"才不会被误读成阵营；
+            # 名字后面再挂一句（疾病：<效果>），把"这是身上的病"写在明面上。
+            # 效果来自 diseases.json（和 diseases.md 同源）；认不出的码已经在建库时丢掉，
+            # 所以这里没有一条能写的时候就不加括号，不编。
+            notes = notes or {}
+            parts = []
+            for qid, nm in ill:
+                note = notes.get(qid) or {}
+                words = []
+                desc = (note.get("desc") or "").strip()
+                if desc:
+                    if len(desc) > 80:      # 有的 mod 介绍是一整段，截到一句话的量
+                        desc = desc[:80].rstrip() + "…"
+                    words.append(desc)
+                elif note.get("tip"):
+                    # tip 是游戏里的「患病(血友病)」这种写法，去掉外壳只留病名
+                    t = note["tip"].strip()
+                    if t.startswith("患病(") and t.endswith(")"):
+                        t = t[len("患病("):-1]
+                    words.append(t)
+                eff = (note.get("effects") or [])[:4]
+                if eff:
+                    words.append("、".join(eff))
+                tag = "；".join(w for w in words if w)
+                parts.append("「%s」%s" % (nm, ("（疾病：%s）" % tag) if tag else ""))
+            bits.append("健康状态：患病" + "".join(parts))
         if quirks:
             bits.append("怪癖：" + "、".join(quirks))
 
@@ -3579,7 +3605,13 @@ def main():
     dpath = os.path.join(args.pack, "diseases.json")
     if os.path.exists(dpath):
         try:
-            scribe.diseases = set(json.load(open(dpath, encoding="utf-8")))
+            raw_dis = json.load(open(dpath, encoding="utf-8"))
+            # 新格式是 dict（id → 类型/说明/提示/效果），旧包是 id 列表。
+            # 两种都当"哪些 quirk 算疾病"用；dict 额外提供注释。
+            scribe.diseases = set(raw_dis)
+            if isinstance(raw_dis, dict):
+                scribe.disease_notes = {k: v for k, v in raw_dis.items()
+                                        if isinstance(v, dict)}
         except Exception:
             pass
 
