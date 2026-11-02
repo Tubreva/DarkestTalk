@@ -4,6 +4,8 @@
   "api_key": "",
   "model": "deepseek-chat",
   "temperature": 0.9,
+  "reasoning_effort": "",
+  "_reasoning说明": "思考开关，默认空 = 不发任何相关字段。deepseek-chat 本身不思考，不用管；换到会思考的模型（*-reasoner / thinking 型）时填 none 关掉。接口不认这个字段就改用 \"thinking\": false，或 \"extra_payload\": {\"enable_thinking\": false}（原样并进请求体）。",
   "max_tokens": 1200,
   "_max_tokens说明": "回复的 token 上限，不是字数建议。小于 800 会被程序按 1200 发（太小会把正文拦腰截断）。",
   "_system_prompt说明": "留空 = 用内置的『旁白机』（3–6 句 / 只写此刻 / 只写事实清单里的名字 / 禁用游戏术语）。设置台→提示词 里改也行，这里优先。",

@@ -879,9 +879,31 @@ CRIMSON = "#7d241d"   # 深红填充
 
 ## 模型怎么选（踩过的坑）
 
-**要用非推理模型。** 实测：`deepseek-chat` 约 1.1 秒出 30 字，可用；
-`deepseek-flash` 会把 300 个 token 全花在内部推理上，正文是空的。
-程序现在会在正文为空时直接报错并提示换模型，不会让你对着空窗口发愣。
+**旁白不需要深度思考，默认也别开。** 实测（本项目接口）：
+
+```
+deepseek-chat        1 条 8 字旁白 ≈ 0.75 秒；usage 里没有 reasoning 项
+deepseek-reasoner    16 个 token 全花在推理上，正文为空、finish_reason=length
+```
+
+`deepseek-chat` 本身就是非思考模式，什么字段都不用加。如果你要换成会思考的模型
+（`*-reasoner`、`deepseek-flash` 这类），在 `config.json` 里加一行把思考关掉：
+
+```json
+"reasoning_effort": "none"
+```
+
+实测 `deepseek-reasoner` 加上这一行后：正文正常返回、`reasoning_tokens` 消失，
+和普通模型一样用。三个可用写法，按接口支持情况挑一个：
+
+| 写法 | 适用 |
+|---|---|
+| `"reasoning_effort": "none"` | OpenAI 兼容的通用写法；DeepSeek 实测有效 |
+| `"thinking": false` | 部分接口（DeepSeek、若干网关）认这个，程序会转成 `{"type":"disabled"}` |
+| `"extra_payload": {"enable_thinking": false}` | 任意私有字段，原样并进请求体（通义 / 火山等） |
+
+三个都不填时，请求里不会出现任何思考相关字段——不认识它们的网关也不会报 400。
+程序现在还会在正文为空时说明「是不是把 token 全花在推理上了」，并提示这三种写法。
 
 ## 只看队伍与活死（`--status`）
 

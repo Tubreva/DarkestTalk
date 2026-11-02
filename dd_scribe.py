@@ -3032,6 +3032,24 @@ def call_llm(sys_p, user, cfg):
                "temperature": cfg.get("temperature", 0.9),
                "max_tokens": mt,
                "stream": False}
+    # 思考开关。默认什么都不发：deepseek-chat 本身就不思考，多送字段只是徒增
+    # 被网关判成非法参数的风险。要显式关掉（或压低）时，在 config.json 里写：
+    #   "reasoning_effort": "none"        → OpenAI 兼容的通用写法（none/minimal/low/medium/high）
+    #   "thinking": false                 → 部分接口（DeepSeek、若干网关）认这个
+    #   "extra_payload": {"enable_thinking": false}   → 任意私有字段，原样并进请求体
+    effort = str(cfg.get("reasoning_effort") or "").strip()
+    if effort:
+        payload["reasoning_effort"] = effort
+    th = cfg.get("thinking")
+    if th is False or (isinstance(th, str)
+                       and th.strip().lower() in ("off", "disabled", "none", "false")):
+        payload["thinking"] = {"type": "disabled"}
+    extra = cfg.get("extra_payload")
+    if isinstance(extra, dict):
+        for k, v in extra.items():
+            if k in ("model", "messages", "stream"):
+                continue          # 结构字段不许被覆盖
+            payload[k] = v
     req = urllib.request.Request(
         cfg["base_url"].rstrip("/") + "/chat/completions",
         data=json.dumps(payload).encode("utf-8"),
@@ -3052,6 +3070,7 @@ def call_llm(sys_p, user, cfg):
             raise RuntimeError(
                 "模型把 %s 个 token 全花在推理上，正文为空。"
                 "旁白需要非推理模型：把 config.json 的 model 改成 deepseek-chat，"
+                "或在 config.json 里加 \"reasoning_effort\": \"none\" 关掉思考，"
                 "或把 max_tokens 提到 800 以上。" % used.get("reasoning_tokens"))
         raise RuntimeError("模型返回空正文（finish_reason=%s）" %
                            choice.get("finish_reason"))

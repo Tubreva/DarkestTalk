@@ -2,6 +2,24 @@
 
 ## 未发布（0.3.5 之后）
 
+### 新增：思考开关（默认不发任何相关字段）
+
+旁白不需要深度思考。`deepseek-chat` 本身就是非思考模式，实测 8 字旁白 0.75 秒、
+usage 里没有 reasoning 项，所以默认一个字段都不加——省得被不认识的网关判 400。
+
+换到会思考的模型时，可在 `config.json` 里显式关掉，三种写法：
+
+| 写法 | 效果 |
+|---|---|
+| `"reasoning_effort": "none"` | 通用写法（none/minimal/low/medium/high） |
+| `"thinking": false` | 程序转成 `{"type": "disabled"}` |
+| `"extra_payload": {...}` | 任意私有字段（如 `enable_thinking`），原样并进请求体 |
+
+实测 `deepseek-reasoner`：不加字段时 16 个 token 全花在推理上、正文为空；
+加 `reasoning_effort: "none"` 后正常返回正文、`reasoning_tokens` 消失。
+
+正文为空时的报错也补了这条提示（原来只说换模型）。
+
 ### 修复：本地 mod 的英雄被整批漏进世界知识库
 
 `persist.game.json` 里本地 mod 记的是 **project.xml 的 `<Title>`**，不是文件夹名。
