@@ -2421,7 +2421,8 @@ def party_pack(ctx, loc, diseases=(), kind="", notes=None):
                 if desc:
                     if len(desc) > 80:      # 有的 mod 介绍是一整段，截到一句话的量
                         desc = desc[:80].rstrip() + "…"
-                    words.append(desc)
+                    # 句末标点去掉再和效果拼，否则会出现「提高。；疾病抗性 -75%」
+                    words.append(desc.rstrip("。．.!！?？;；,，"))
                 elif note.get("tip"):
                     # tip 是游戏里的「患病(血友病)」这种写法，去掉外壳只留病名
                     t = note["tip"].strip()
