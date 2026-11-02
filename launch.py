@@ -188,7 +188,8 @@ def build_pack():
     return run(cmd)
 
 
-PACK_SCHEMA = 4          # 4 = 去掉怪癖/奇物/城镇事件，物品与饰品清洗颜色标记
+PACK_SCHEMA = 5          # 5 = 本地 mod 按 project.xml 标题解析目录（修英雄漏收）；
+                         # 4 = 去掉怪癖/奇物/城镇事件，物品与饰品清洗颜色标记
 
 
 def pack_status():

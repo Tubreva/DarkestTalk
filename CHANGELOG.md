@@ -1,5 +1,25 @@
 # 更新记录
 
+## 未发布（0.3.5 之后）
+
+### 修复：本地 mod 的英雄被整批漏进世界知识库
+
+`persist.game.json` 里本地 mod 记的是 **project.xml 的 `<Title>`**，不是文件夹名。
+`asset_roots()` / `collect_files()` 直接拿标题去拼 `mods/<标题>`，两边对不上就
+`os.path.isdir()` 失败、静默跳过——这个 mod 的英雄、本地化、介绍全部收不到。
+
+- 新增 `mod_index()` / `resolve_mod()`：扫 `mods/*/project.xml` 建「文件夹 → 标题」索引，
+  按 文件夹名精确 → 规范化 → 标题规范化 → 唯一宽松匹配 的顺序解析。
+- 标题里的 XML 实体先还原（`Brigand&apos;s&apos;s Hostage` 这种）。
+- `collect_files()`（字符串表）与 `asset_roots()`（英雄/怪物素材）都改走解析后的文件夹名。
+- 包 schema 4 → 5，启动时强制重建一次（启用列表没变，光靠 fingerprint 不会触发）。
+
+实测（269 个启用 mod，其中本地 18 个）：英雄 90 → 97；18 个本地 mod 现在全部能定位到目录。
+`回骸刀使 [skeletoness]` 已带公会 / 铁匠铺 / 营地三段介绍。
+
+已知限制：只提供编译后 `.loc2`、没有 `.string_table.xml` 的 mod（如 EosHitomi、
+fantasi）仍然读不到文字，这类职业会以内部 id 出现、介绍为空。
+
 ## 0.3.5（2026-10-30）复活判据收紧：死亡当周不复活
 
 按游戏规则：复活只会发生在**已经进过墓地的人**身上，而且**不会死在当周就活过来**，

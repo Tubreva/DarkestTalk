@@ -100,6 +100,88 @@ def ws_dir_of(game):
     return os.path.normpath(os.path.join(game, "..", "..", "workshop", "content", "262060"))
 
 
+_MOD_INDEX = {}
+
+
+def _title_of(project_xml):
+    """project.xml 里的 <Title> —— 存档就是按这个认 mod 的。"""
+    try:
+        t = open(project_xml, encoding="utf-8", errors="replace").read()
+    except OSError:
+        return ""
+    m = re.search(r"<Title>(.*?)</Title>", t, re.S)
+    if not m:
+        return ""
+    # XML 实体要还原：有的 mod 标题写成 Brigand&apos;s&apos;s Hostage
+    try:
+        import html
+        return html.unescape(m.group(1)).strip()
+    except Exception:
+        return m.group(1).strip()
+
+
+def norm_name(s):
+    """比对用：统一大小写、压掉多余空白（标题里常有尾随空格）。"""
+    return re.sub(r"\s+", " ", str(s or "")).strip().casefold()
+
+
+def mod_index(base):
+    """mods/ 下每个文件夹 → project.xml 标题。
+
+    存档的 applied_ugcs 里，本地 mod 记的是 **project.xml 的标题**，不是文件夹名。
+    两者经常对不上（`skeletoness` 的标题是「回骸少女」— Skeletoness Class Mod，
+    `ELP - PsychoSisters` 的标题是 ElementaLadies Project: PsychoSisters），
+    直接拿标题去拼 `mods/<标题>` 会找不到目录，于是这个 mod 的英雄、本地化
+    全被静默跳过。
+    """
+    key = os.path.abspath(base)
+    if key in _MOD_INDEX:
+        return _MOD_INDEX[key]
+    idx = {}
+    try:
+        names = os.listdir(base)
+    except OSError:
+        _MOD_INDEX[key] = idx
+        return idx
+    for name in names:
+        d = os.path.join(base, name)
+        if not os.path.isdir(d):
+            continue
+        idx[name] = _title_of(os.path.join(d, "project.xml"))
+    _MOD_INDEX[key] = idx
+    return idx
+
+
+def resolve_mod(base, name):
+    """把一个启用项（标题或文件夹名）解析成真实文件夹名；找不到返回 None。
+
+    顺序：文件夹名精确 → 文件夹名规范化 → 标题规范化 → 标题/文件夹互相包含。
+    """
+    if not name:
+        return None
+    if os.path.isdir(os.path.join(base, name)):
+        return name
+    idx = mod_index(base)
+    n = norm_name(name)
+    for folder in idx:
+        if norm_name(folder) == n:
+            return folder
+    for folder, title in idx.items():
+        if title and norm_name(title) == n:
+            return folder
+    # 宽松匹配：只认"唯一命中"，避免把 A 的内容算到 B 头上
+    loose = []
+    for folder, title in idx.items():
+        for cand in (title, folder):
+            c = norm_name(cand)
+            if c and (c.startswith(n) or n.startswith(c)):
+                loose.append(folder)
+                break
+    if len(loose) == 1:
+        return loose[0]
+    return None
+
+
 def read_active_mods(game_json):
     """从解码后的 persist.game.json 取启用列表。"""
     if not game_json or not os.path.exists(game_json):
@@ -162,9 +244,13 @@ def collect_files(game, steam=None, local=None, everything=False, order=None):
             name, src = item["name"], item["source"]
             if src == "Steam":
                 add_dir(ws, name, "workshop")
+                seen.add(name)
             else:
-                add_dir(mods_dir, name, "mod")
-            seen.add(name)
+                # 本地 mod 在存档里记的是标题，得先换成真实文件夹名
+                folder = resolve_mod(mods_dir, name)
+                if folder:
+                    add_dir(mods_dir, folder, "mod")
+                    seen.add(folder)
         if everything:             # 其余没启用的排最后
             for base, tag in ((ws, "workshop"), (mods_dir, "mod")):
                 if not os.path.isdir(base):
@@ -209,9 +295,14 @@ def asset_roots(game, steam=None, local=None, everything=False, order=None):
         seen = set()
         for item in order:
             name, src = item.get("name"), item.get("source")
-            add(ws if src == "Steam" else mods_dir, name,
-                "workshop" if src == "Steam" else "mod")
-            seen.add(name)
+            if src == "Steam":
+                add(ws, name, "workshop")
+                seen.add(name)
+            else:
+                folder = resolve_mod(mods_dir, name)
+                if folder:
+                    add(mods_dir, folder, "mod")
+                    seen.add(folder)
         if everything:
             for base, tag in ((ws, "workshop"), (mods_dir, "mod")):
                 if not os.path.isdir(base):
@@ -718,7 +809,7 @@ def main():
         "mods": [] if everything else sorted(steam | local),
         "tables": len(files),
         "entries_zh": len(zh),
-        "schema": 4,
+        "schema": 5,
         "heroes": len(heroes),
         "monsters": len(monsters),
     }
