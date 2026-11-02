@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """knowledge.py —— 世界知识的解析、覆盖层与重建后重新套用
 
-世界知识是 loc_index.write_knowledge() 按本机 mod 扫出来的四份 Markdown：
+世界知识是 loc_index.write_knowledge() 按本机 mod 扫出来的几份 Markdown：
   knowledge/heroes.md     英雄职业 + 公会/铁匠铺/营地介绍
+  knowledge/diseases.md   疾病（队伍档案「健康状态：患病…」里的名字）+ 说明与效果
   knowledge/monsters.md   敌人 + 招式
   knowledge/items.md      物品名 + 描述
   knowledge/trinkets.md   饰品名 + 效果
@@ -19,8 +20,9 @@ import os
 import re
 import time
 
-KINDS = ("heroes", "monsters", "items", "trinkets")
-KIND_CN = {"heroes": "英雄", "monsters": "敌人", "items": "物品", "trinkets": "饰品"}
+KINDS = ("heroes", "diseases", "monsters", "items", "trinkets")
+KIND_CN = {"heroes": "英雄", "diseases": "疾病", "monsters": "敌人",
+           "items": "物品", "trinkets": "饰品"}
 OVERRIDES = "knowledge_overrides.json"
 
 
@@ -80,7 +82,8 @@ def _split_tags(s):
     return [x.strip() for x in s.split(",") if x.strip()]
 
 
-def _parse_heroes(lines):
+def _parse_sections(lines, kind="heroes"):
+    """`## 名称 [id]` + 若干 `- 正文` 的分节格式（英雄、疾病都用这个）。"""
     out = []
     i, n = 0, len(lines)
     while i < n:
@@ -99,7 +102,7 @@ def _parse_heroes(lines):
             elif s.strip() and body:          # 介绍里的续行：并到上一行
                 body[-1] += s.strip()
             j += 1
-        out.append({"kind": "heroes", "key": "heroes:%s" % tag, "title": title,
+        out.append({"kind": kind, "key": "%s:%s" % (kind, tag), "title": title,
                     "tags": [tag], "body": "\n".join(body), "star": False,
                     "start": i, "end": j})
         i = j
@@ -144,8 +147,8 @@ def parse_file(path, kind):
         lines = open(path, encoding="utf-8").read().splitlines()
     except Exception:
         return []
-    if kind == "heroes":
-        return _parse_heroes(lines)
+    if kind in ("heroes", "diseases"):
+        return _parse_sections(lines, kind)
     out = []
     for i, ln in enumerate(lines):
         it = _parse_line(kind, ln, i)
@@ -155,7 +158,7 @@ def parse_file(path, kind):
 
 
 def load_items(pack):
-    """四份知识全部解析出来，并把玩家覆盖过的正文替换进去。"""
+    """所有知识文件解析出来，并把玩家覆盖过的正文替换进去。"""
     base = os.path.join(pack, "knowledge")
     ov = load_overrides(pack)
     items, seen = [], {}

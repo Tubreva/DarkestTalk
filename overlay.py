@@ -1256,8 +1256,8 @@ class Overlay:
         qvar = tk.StringVar()
         e_search.configure(textvariable=qvar)
         state = {"kind": "all", "q": ""}
-        KINDS = [("all", "全部"), ("heroes", "英雄"), ("monsters", "敌人"),
-                 ("items", "物品"), ("trinkets", "饰品")]
+        KINDS = [("all", "全部"), ("heroes", "英雄"), ("diseases", "疾病"),
+                 ("monsters", "敌人"), ("items", "物品"), ("trinkets", "饰品")]
         kind_btns = []
 
         def paint_kinds():
@@ -1265,7 +1265,8 @@ class Overlay:
                 b.set_kind("sel" if state["kind"] == k else "plate")
 
         for i, (k, label) in enumerate(KINDS):
-            b = T.button(body, 328 + i * 66, 34, 60, 26, label, None, "plate", 9)
+            # 六个分类挤一行：起点左移、步长收紧，右端停在计数标签之前
+            b = T.button(body, 318 + i * 60, 34, 56, 26, label, None, "plate", 9)
             def pick(kk=k):
                 state["kind"] = kk
                 paint_kinds()

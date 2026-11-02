@@ -374,6 +374,91 @@ def build_hero_kb(zh, en, roots):
     return kb
 
 
+QUIRK_STAT_CN = {
+    # 代码 → (中文名, 是否按百分比显示)。数值来自 quirk_library.json 的 buffs 码，
+    # 例如 MAXHP-20 / ACC5；带 D/B 后缀的 mod 私有码不认识，直接跳过，不猜。
+    "MAXHP": ("最大生命", True),
+    "DMGL": ("近战伤害", True),
+    "DMGH": ("远程伤害", True),
+    "DEF": ("防御", True),
+    "PROT": ("防御", True),
+    "CRIT": ("暴击", True),
+    "STRESSDMG": ("压力伤害", True),
+    "BLEEDRESIST": ("流血抗性", True),
+    "BLIGHTRESIST": ("腐蚀抗性", True),
+    "DISEASERESIST": ("疾病抗性", True),
+    "MOVERESIST": ("位移抗性", True),
+    "DEBUFFRESIST": ("减益抗性", True),
+    "ACC": ("精准", False),
+    "SPD": ("速度", False),
+    "STRESS": ("压力", False),
+    "HP": ("生命", False),
+}
+
+QUIRK_BUFF_RE = re.compile(r"^([A-Za-z][A-Za-z0-9_]*?)([-+]?\d+(?:\.\d+)?)$")
+
+
+def _quirk_effects(codes, limit=6):
+    """把 ["MAXHP-20", "ACC5"] 说成人话；认不出的码不猜，直接跳过。"""
+    out = []
+    for code in codes or []:
+        m = QUIRK_BUFF_RE.match(str(code))
+        if not m:
+            continue
+        label, pct = QUIRK_STAT_CN.get(m.group(1), ("", False))
+        if not label:
+            continue
+        try:
+            val = float(m.group(2))
+        except ValueError:
+            continue
+        txt = "%s %+g%s" % (label, val, "%" if pct else "")
+        if txt not in out:
+            out.append(txt)
+    return out[:limit]
+
+
+def build_disease_kb(zh, en, roots):
+    """疾病知识库：quirk_library 里 is_disease 的条目。
+
+    存档里疾病就是一个 quirk，玩家在队伍档案里看到的是
+    「健康状态：患病「畸形孕体」」——只有名字，没有任何注解，
+    很容易被当成敌人或阵营。这里补上类型、说明、提示名与数值效果。
+    """
+    found = {}
+    for root, _tag in roots:
+        qdir = os.path.join(root, "shared", "quirk")
+        if not os.path.isdir(qdir):
+            continue
+        try:
+            names = os.listdir(qdir)
+        except OSError:
+            continue
+        for fn in names:
+            if not (fn.endswith(".json") and "quirk" in fn):
+                continue
+            try:
+                d = json.load(open(os.path.join(qdir, fn), encoding="utf-8"))
+            except Exception:
+                continue
+            qs = d.get("quirks", d)
+            items = qs.items() if isinstance(qs, dict) else [(q.get("id"), q) for q in qs]
+            for qid, q in items:
+                if isinstance(q, dict) and qid and q.get("is_disease"):
+                    found[str(qid)] = q          # 后加载的覆盖前面的
+    kb = {}
+    for qid, q in found.items():
+        cls = q.get("classification") or ""
+        kb[qid] = {
+            "name": _name_of(zh, en, "str_quirk_name_" + qid) or qid,
+            "cls": {"physical": "身体", "mental": "精神"}.get(cls, cls),
+            "desc": _name_of(zh, en, "str_quirk_description_" + qid),
+            "tip": _name_of(zh, en, "buff_rule_data_tooltip_" + qid),
+            "effects": _quirk_effects(q.get("buffs")),
+        }
+    return kb
+
+
 SKILL_LINE_RE = re.compile(r'^[ \t]*skill:[ \t]*[.]id[ \t]*"([^"]+)"', re.M)
 ETYPE_LINE_RE = re.compile(r'^[ \t]*enemy_type:[ \t]*[.]id[ \t]*"([^"]+)"', re.M)
 
@@ -486,7 +571,7 @@ def fingerprint(steam, local, everything):
 
 
 # ------------------------------------------------------------------ 世界知识
-def write_knowledge(pack, zh, heroes, monsters):
+def write_knowledge(pack, zh, heroes, monsters, diseases=None):
     """把本地化整理成玩家可读、可改的「世界知识」。
     同一 key 有多个译名时全部列出，并标 ★ —— 那通常就是某个 mod 覆盖过的。
     """
@@ -539,6 +624,25 @@ def write_knowledge(pack, zh, heroes, monsters):
     open(os.path.join(out, "monsters.md"), "w", encoding="utf-8").write("\n".join(lines))
     stats["monsters"] = len(groups)
 
+    # 疾病：队伍档案「健康状态：患病…」里的那些名字
+    dis = diseases or {}
+    lines = ["# 疾病（%d）" % len(dis), "",
+             "队伍档案里「健康状态：患病「…」」列的每个名字，都是这里的一条。",
+             "它们是长在角色身上的病，不是敌人、不是阵营。", ""]
+    for qid, d in sorted(dis.items(), key=lambda kv: kv[1]["name"]):
+        lines.append("## %s [%s]" % (d["name"], qid))
+        if d.get("cls"):
+            lines.append("- 类型：疾病 · %s" % d["cls"])
+        if d.get("desc"):
+            lines.append("- 说明：%s" % d["desc"])
+        if d.get("tip"):
+            lines.append("- 提示：%s" % d["tip"])
+        if d.get("effects"):
+            lines.append("- 效果：%s" % "、".join(d["effects"]))
+        lines.append("")
+    open(os.path.join(out, "diseases.md"), "w", encoding="utf-8").write("\n".join(lines))
+    stats["diseases"] = len(dis)
+
     # 物品：名字与描述都去掉颜色标记，描述不截断（mod 的介绍本身就是完整的一句/一段）
     items = sorted(k for k in zh if k.startswith("str_inventory_title_"))
     lines = ["# 物品（%d）" % len(items), "",
@@ -566,6 +670,8 @@ def write_knowledge(pack, zh, heroes, monsters):
            "| heroes.md | 英雄职业 + 公会/铁匠铺/营地介绍 | %d |" % stats["heroes"],
            "| monsters.md | 敌人 + 它们的招式 | %d |" % stats["monsters"],
            "| items.md | 物品名与描述 | %d |" % stats["items"],
+           "| diseases.md | 疾病（健康状态里的名字）+ 说明与效果 | %d |"
+           % stats.get("diseases", 0),
            "| trinkets.md | 饰品名与效果（另存 trinkets.json） | — |", "",
            "这些文字可以直接在工具的齿轮 →「世界知识」里改：点左边任意一条，",
            "改右边的介绍正文即可。改动单独存在 knowledge_overrides.json，",
@@ -583,31 +689,45 @@ def write_knowledge(pack, zh, heroes, monsters):
 
 
 
-def write_diseases(pack, game, order=None):
-    """疾病在存档里就是一个 quirk，只能靠 quirk_library.json 的 is_disease 标记区分。"""
+def write_diseases(pack, game, order=None, roots=None):
+    """疾病在存档里就是一个 quirk，只能靠 quirk_library.json 的 is_disease 标记区分。
+
+    roots 传进来时按它扫（本体 → DLC → 启用的 mod，含创意工坊），
+    和知识库用的是同一批目录；这样 diseases.json 与 diseases.md 覆盖的是同一批疾病，
+    不会出现「知识库里查得到、队伍档案里却当成怪癖」的错位。
+    """
     found = set()
-    base = os.path.join(game, "shared", "quirk")
-    cands = []
-    if os.path.isdir(base):
-        cands += [os.path.join(base, f) for f in os.listdir(base)
-                  if f.endswith(".json") and "quirk" in f]
-    mods_dir = mods_dir_of(game)
-    if os.path.isdir(mods_dir):
-        for name in os.listdir(mods_dir):
-            d = os.path.join(mods_dir, name, "shared", "quirk")
-            if os.path.isdir(d):
-                cands += [os.path.join(d, f) for f in os.listdir(d)
-                          if f.endswith(".json") and "quirk" in f]
-    for path in cands:
+    if roots:
+        qdirs = [os.path.join(root, "shared", "quirk") for root, _tag in roots]
+        qdirs = [d for d in qdirs if os.path.isdir(d)]
+    else:
+        qdirs = []
+        base = os.path.join(game, "shared", "quirk")
+        if os.path.isdir(base):
+            qdirs.append(base)
+        mods_dir = mods_dir_of(game)
+        if os.path.isdir(mods_dir):
+            for name in os.listdir(mods_dir):
+                d = os.path.join(mods_dir, name, "shared", "quirk")
+                if os.path.isdir(d):
+                    qdirs.append(d)
+    for qdir in qdirs:
         try:
-            d = json.load(open(path, encoding="utf-8"))
-        except Exception:
+            fns = os.listdir(qdir)
+        except OSError:
             continue
-        qs = d.get("quirks", d)
-        items = qs.items() if isinstance(qs, dict) else [(q.get("id"), q) for q in qs]
-        for qid, q in items:
-            if isinstance(q, dict) and q.get("is_disease"):
-                found.add(qid)
+        for fn in fns:
+            if not (fn.endswith(".json") and "quirk" in fn):
+                continue
+            try:
+                d = json.load(open(os.path.join(qdir, fn), encoding="utf-8"))
+            except Exception:
+                continue
+            qs = d.get("quirks", d)
+            items = qs.items() if isinstance(qs, dict) else [(q.get("id"), q) for q in qs]
+            for qid, q in items:
+                if isinstance(q, dict) and qid and q.get("is_disease"):
+                    found.add(str(qid))
     out = os.path.join(pack, "diseases.json")
     json.dump(sorted(found), open(out, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     return len(found)
@@ -783,6 +903,7 @@ def main():
     roots = asset_roots(args.game, steam, local, everything, order=raw)
     heroes = build_hero_kb(zh, en, roots)
     monsters = build_monster_kb(zh, en, roots)
+    diseases = build_disease_kb(zh, en, roots)
     print("[结果] 中文 %d 条，英文兜底 %d 条，英雄职业 %d 个，敌人 %d 个，用时 %.1fs"
           % (len(zh), len(en), len(heroes), len(monsters), time.time() - t0))
 
@@ -809,7 +930,7 @@ def main():
         "mods": [] if everything else sorted(steam | local),
         "tables": len(files),
         "entries_zh": len(zh),
-        "schema": 5,
+        "schema": 6,
         "heroes": len(heroes),
         "monsters": len(monsters),
     }
@@ -831,11 +952,12 @@ def main():
     print("[输出] %s  敌人 %d 个" % (p_mon, len(monsters)))
     tn, te = write_trinkets(args.pack, args.game, zh, raw)
     print("[输出] %s/trinkets.json  饰品 %d 个（其中 %d 个带效果文本）" % (args.pack, tn, te))
-    dn = write_diseases(args.pack, args.game, raw)
+    dn = write_diseases(args.pack, args.game, raw, roots=roots)
     print("[输出] %s/diseases.json  疾病 %d 条" % (args.pack, dn))
-    ks = write_knowledge(args.pack, zh, heroes, monsters)
-    print("[输出] %s/knowledge/  英雄%d 敌人%d 物品%d"
-          % (args.pack, ks["heroes"], ks["monsters"], ks["items"]))
+    ks = write_knowledge(args.pack, zh, heroes, monsters, diseases)
+    print("[输出] %s/knowledge/  英雄%d 疾病%d 敌人%d 物品%d"
+          % (args.pack, ks["heroes"], ks.get("diseases", 0),
+             ks["monsters"], ks["items"]))
     print("[输出] %s" % os.path.join(args.pack, "manifest.json"))
     print("[输出] %s" % p_world)
 
