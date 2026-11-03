@@ -1811,9 +1811,12 @@ class Overlay:
             return state
 
         # ---- 分段按钮：选中的那格金线更亮、字变金
-        def seg(x, y, label, key, opts, default, w=78, on_pick=None, init=None):
+        # label_w：标签离按钮区左边多远（要和左栏的滑条对齐时改它）
+        # fill_w ：整组分段铺满多宽（每格均分），不传就按文字宽度排
+        def seg(x, y, label, key, opts, default, w=78, on_pick=None, init=None,
+                label_w=172, fill_w=0):
             tk.Label(body, text=label, bg=ui["bg"], fg=ui["ink"],
-                     font=T.body(10)).place(x=x - 172, y=y + 5)
+                     font=T.body(10)).place(x=x - label_w, y=y + 5)
             state = [init if init is not None else cfg.get(key, default)]
             if not any(v == state[0] for _, v in opts):
                 state[0] = default
@@ -1835,6 +1838,9 @@ class Overlay:
                 widths = [max(w, fnt.measure(lab) + 20) for lab, _ in opts]
             except Exception:
                 widths = [w] * len(opts)
+            if fill_w:
+                n = len(opts)
+                widths = [max(40, (fill_w - 4 * (n - 1)) // n)] * n
             cx = x
             for i, (lab, val) in enumerate(opts):
                 b = T.button(body, cx, y, widths[i], 28, lab, None, "plate", 9)
@@ -1864,26 +1870,35 @@ class Overlay:
                       [("每回合", 1), ("每 2 回合", 2), ("每 3 回合", 3)], 1)
 
         # ---- 右栏：覆盖窗外观（字数/温度不再暴露，走 config.json 的默认值）
+        # 每行 44px（控件 30 + 间隔 14），五行正好在 236 之前收尾 ——
+        # 和左栏 ① 的底边、右栏 ④ 的标题线对齐（见 ④ 处的 sect(486, 236)）。
         sect(486, 16, "③ 覆盖窗")
         tk.Label(body, text="底板不透明度", bg=ui["bg"], fg=ui["ink"],
-                 font=T.body(10)).place(x=486, y=52)
-        v_bg = T.slider(body, 590, 44, 300, 30,
+                 font=T.body(10)).place(x=486, y=46)
+        v_bg = T.slider(body, 590, 38, 300, 30,
                         float(self.cfg.get("bg_alpha", 0.42)))
         tk.Label(body, text="文字不透明度", bg=ui["bg"], fg=ui["ink"],
-                 font=T.body(10)).place(x=486, y=112)
-        v_txt = T.slider(body, 590, 104, 300, 30,
+                 font=T.body(10)).place(x=486, y=86)
+        v_txt = T.slider(body, 590, 78, 300, 30,
                          float(self.cfg.get("text_alpha", 0.95)))
         # 字号：拖动即时生效（重排一遍再重画），点「保存并生效」才写进 overlay.json
         tk.Label(body, text="输出字体大小", bg=ui["bg"], fg=ui["ink"],
-                 font=T.body(10)).place(x=486, y=172)
-        v_size = T.slider(body, 590, 164, 300, 30,
+                 font=T.body(10)).place(x=486, y=126)
+        v_size = T.slider(body, 590, 118, 300, 30,
                           int(self.cfg.get("size", 17)),
                           command=self.set_font_size, fmt="%.0f", lo=10, hi=34)
+
+        # 文字动画：两套互斥，选哪个就只跑哪个（点了立刻生效，不用等保存）。
+        # 和上面三条滑条同一列、同样 300 宽，不再压到「④ 知识库」上。
+        seg(590, 160, "文字动画", "anim_mode",
+            [("逐字渐入", "char"), ("整行渐入", "line")], "char",
+            on_pick=self.set_anim_mode, init=self._anim_mode,
+            label_w=104, fill_w=300)
 
         # 置顶：游戏切全屏、别的置顶程序闪一下，都会把旁白窗的置顶顶掉；
         # 打开这个开关就每 2 秒重新压一次（立即生效，不用等「保存并生效」）
         v_top = [bool(self.cfg.get("force_topmost", True))]
-        top_btn = T.button(body, 486, 210, 66, 26,
+        top_btn = T.button(body, 486, 198, 66, 26,
                            "● 开" if v_top[0] else "○ 关", None,
                            "red" if v_top[0] else "plate", 9)
 
@@ -1895,20 +1910,11 @@ class Overlay:
 
         top_btn._cmd = flip_top
         tk.Label(body, text="旁白窗置顶", bg=ui["bg"], fg=ui["ink"],
-                 font=T.body(10)).place(x=562, y=213)
-        tk.Label(body, text="只作用于旁白窗；每 2 秒重压一次。设置页会盖在旁白窗之上",
-                 bg=ui["bg"], fg=ui["dim"], font=T.body(8), anchor="w",
-                 justify="left", wraplength=320
-                 ).place(x=562, y=234, width=320)
-
-        # 文字动画：两套互斥，选哪个就只跑哪个（点了立刻生效，不用等保存）
-        seg(660, 280, "文字动画", "anim_mode",
-            [("逐字渐入", "char"), ("整行渐入", "line")], "char",
-            on_pick=self.set_anim_mode, init=self._anim_mode)
-        tk.Label(body, text="逐字＝打字机＋每字淡入；整行＝整行一次淡入",
-                 bg=ui["bg"], fg=ui["dim"], font=T.body(8), anchor="w",
-                 justify="left", wraplength=340
-                 ).place(x=486, y=314, width=340)
+                 font=T.body(10)).place(x=562, y=202)
+        # 说明并到同一行，省掉原来那两行小字，③ 才收得进 236
+        tk.Label(body, text="每 2 秒重压一次 · 设置页会压在其上",
+                 bg=ui["bg"], fg=ui["dim"], font=T.body(8), anchor="w"
+                 ).place(x=644, y=205, width=242)
 
         # ---- 接口
         sect(24, 396, "⑤ 接口")
@@ -2021,10 +2027,10 @@ class Overlay:
         # ---- 知识库（映射库）：状态 + 重建
         # 这份库决定「游戏里的东西叫什么名字」：它必须跟当前启用的 mod 一致，
         # 否则会出现物品名对不上、人物名不对、甚至读到别人机器上的译名。
-        sect(486, 268, "④ 知识库")
+        sect(486, 236, "④ 知识库")
         kb_line = tk.Label(body, text="读取中……", bg=ui["bg"], fg=ui["dim"],
                            font=("Microsoft YaHei", 9), justify="left")
-        kb_line.place(x=486, y=300)
+        kb_line.place(x=486, y=270)
 
         def kb_refresh():
             info, why, stale = self.pack_summary()
@@ -2053,8 +2059,8 @@ class Overlay:
 
             threading.Thread(target=work, daemon=True).start()
 
-        btn(700, 352, 116, "重建知识库", kb_rebuild)
-        btn(586, 352, 104, "路径…", self.open_paths)
+        btn(700, 340, 116, "重建知识库", kb_rebuild)
+        btn(586, 340, 104, "路径…", self.open_paths)
         # 知识库状态要读 manifest，第一次还要 import launch（约 70ms）。
         # 放到窗口出来之后再做，不压在打开的那一瞬间。
         try:
