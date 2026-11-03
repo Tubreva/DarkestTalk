@@ -2454,14 +2454,20 @@ def party_pack(ctx, loc, diseases=(), kind="", notes=None):
             quirks.append("%s「%s」" % (name, d) if d else name)
         if ill:
             # "病：哥布林族" 这种写法会被模型当成"正在和哥布林打交道"，
-            # 于是走廊里凭空打起来。写成"健康状态：患病「…」"才不会被误读成阵营；
-            # 名字后面再挂一句（疾病：<效果>），把"这是身上的病"写在明面上。
-            # 效果来自 diseases.json（和 diseases.md 同源）；认不出的码已经在建库时丢掉，
-            # 所以这里没有一条能写的时候就不加括号，不编。
+            # 于是走廊里凭空打起来。写成"健康状态：患病「…」"才不会被误读成阵营。
+            # 说明正文来自世界知识（knowledge/diseases.md + 玩家覆盖层），
+            # 那边怎么写就怎么搬进来，程序不再拆"说明/效果"重拼 ——
+            # 以前用 diseases.json，玩家改过的文字永远进不了 prompt。
             notes = notes or {}
             parts = []
             for qid, nm in ill:
                 note = notes.get(qid) or {}
+                body = (note.get("body") or "").strip()
+                if body:
+                    text = "；".join(ln.strip() for ln in body.splitlines()
+                                    if ln.strip())
+                    parts.append("「%s」（%s）" % (nm, text))
+                    continue
                 words = []
                 desc = (note.get("desc") or "").strip()
                 if desc:
@@ -3962,18 +3968,43 @@ def main():
     scribe.seed_fn = lambda: scribe.seed_party(
         args.save_dir, args.jar, args.names, os.path.join(DATA, "probe"))
     scribe.state_path = os.path.join(args.out, "raid_state.json")
-    dpath = os.path.join(args.pack, "diseases.json")
-    if os.path.exists(dpath):
-        try:
-            raw_dis = json.load(open(dpath, encoding="utf-8"))
-            # 新格式是 dict（id → 类型/说明/提示/效果），旧包是 id 列表。
-            # 两种都当"哪些 quirk 算疾病"用；dict 额外提供注释。
-            scribe.diseases = set(raw_dis)
-            if isinstance(raw_dis, dict):
-                scribe.disease_notes = {k: v for k, v in raw_dis.items()
-                                        if isinstance(v, dict)}
-        except Exception:
-            pass
+
+    # 疾病说明走世界知识：knowledge/diseases.md 叠上 knowledge_overrides.json。
+    # 以前这里读的是 diseases.json（自动生成的那份），玩家在「世界知识」里改过的
+    # 正文根本用不上 —— 改了也不生效，prompt 里永远是扫描出来的原话。
+    _dis_ok = False
+    try:
+        import knowledge as KB
+        _tags, _notes = set(), {}
+        for _it in KB.load_items(args.pack):
+            if _it.get("kind") != "diseases":
+                continue
+            _body = (_it.get("body") or "").strip()
+            for _tag in _it.get("tags") or []:
+                _tags.add(_tag)
+                if _body:
+                    _notes[_tag] = {"body": _body}
+        if _tags:
+            scribe.diseases = _tags
+            scribe.disease_notes = _notes
+            _dis_ok = True
+            print("[疾病] 世界知识 %d 条（含玩家编辑）" % len(_tags))
+    except Exception:
+        traceback.print_exc()
+
+    if not _dis_ok:
+        dpath = os.path.join(args.pack, "diseases.json")
+        if os.path.exists(dpath):
+            try:
+                raw_dis = json.load(open(dpath, encoding="utf-8"))
+                # 新格式是 dict（id → 类型/说明/提示/效果），旧包是 id 列表。
+                # 两种都当"哪些 quirk 算疾病"用；dict 额外提供注释。
+                scribe.diseases = set(raw_dis)
+                if isinstance(raw_dis, dict):
+                    scribe.disease_notes = {k: v for k, v in raw_dis.items()
+                                            if isinstance(v, dict)}
+            except Exception:
+                pass
 
     def load_town_event():
         """结算时解一次 persist.town_event.json，取本趟触发的小镇事件。"""
