@@ -77,6 +77,7 @@ DEFAULT = {
     "char_delay_ms": 22,
     "click_through": True,
     "fade_after_sec": 0,
+    "anim_mode": "char",         # char = 打字机逐字淡入 / line = 整行一次淡入
     "force_topmost": True,       # 每 2 秒把窗口重新压回最上层
 }
 
@@ -89,8 +90,9 @@ WS_EX_APPWINDOW = 0x00040000
 SWP_NOZORDER = 0x0004
 SWP_FRAMECHANGED = 0x0020
 KEY_COLOR = "#010203"
-CHAR_ANIM_SEC = 0.3  # 单个字「由暗到亮」的淡入时长（秒）
-ANIM_PX = 16         # 保留：旧的行滑入动画用，现在字只做颜色渐入
+CHAR_ANIM_SEC = 0.3  # 「逐字」模式下单个字由暗到亮的时长（秒）
+LINE_ANIM_SEC = 0.5  # 「整行」模式下一整行由暗到亮的时长（秒）
+ANIM_PX = 16         # 保留：旧的行滑入动画用，现在只做颜色渐入
 # SetWindowPos 的几颗常量：只改 Z 序，不动位置和大小、不抢焦点
 HWND_TOPMOST = -1
 HWND_NOTOPMOST = -2
@@ -252,9 +254,12 @@ class Overlay:
         # _partial 是最后那行还没排满的残行
         self._buf, self._lines, self._partial = "", [], ""
         # 每个字一个 Canvas item：_char_items[i][k] 是第 i 行第 k 个字，
-        # _char_born[i][k] 是它的出生时间（用来做 0.3 秒的由暗到亮）
+        # _char_born[i][k] 是它的出生时间（逐字模式用）
         self._char_items, self._row_texts, self._rows = [], [], 0
         self._char_born, self._partial_born = [], []
+        # 整行模式用：一行一个出生时间，整行一起由暗到亮（不逐字）
+        self._row_born, self._partial_row_born = [], 0.0
+        self._anim_mode = "line" if self.cfg.get("anim_mode") == "line" else "char"
         self._last_append = 0.0
         self._job_relayout = None
 
@@ -305,6 +310,7 @@ class Overlay:
                         "bg_alpha": self.cfg["bg_alpha"],
                         "text_alpha": self.cfg["text_alpha"],
                         "size": int(self.cfg.get("size", 17)),
+                        "anim_mode": "line" if self.cfg.get("anim_mode") == "line" else "char",
                         "force_topmost": bool(self.cfg.get("force_topmost", True)),
                         "hint_seen": bool(self.cfg.get("hint_seen"))})
             json.dump(raw, open(self.cfg_path, "w", encoding="utf-8"),
@@ -539,23 +545,70 @@ class Overlay:
     def _append_text(self, chunk):
         """追加一小段并重画。全文都留着（self._buf 只增不减）。
 
-        逐字记出生时间：_render 会让每个字在 CHAR_ANIM_SEC 里由暗到亮。
+        两种渐入模式各自只记一种出生时间，绝不叠加：
+          char  每个字一个出生时间，_render 让它在新字自己的 CHAR_ANIM_SEC 里变亮
+          line  一行一个出生时间，整行在 LINE_ANIM_SEC 里一起变亮
         """
         if not chunk:
             return
         self._buf += chunk
         w, _ = self._text_area()
-        self._partial = self._wrap_into(self._partial + chunk, max(40, w - 2),
+        old_partial = self._partial
+        old_pb = list(self._partial_born)
+        before = len(self._lines)
+        self._partial = self._wrap_into(old_partial + chunk, max(40, w - 2),
                                         self._lines)
         now = time.time()
-        # 新排出来的整行：这一行的字都从这一刻开始渐入
-        while len(self._char_born) < len(self._lines):
-            self._char_born.append([now] * len(self._lines[len(self._char_born)]))
-        # 残行（还没排满的那行）长度会变：多退少补，只给新字记时间
-        pb = self._partial_born
-        if len(pb) > len(self._partial):
-            del pb[len(self._partial):]
-        pb.extend([now] * (len(self._partial) - len(pb)))
+        added = self._lines[before:]
+
+        # 整行时间两种模式都维护（切模式时不用重排整段）
+        self._row_born.extend([now] * len(added))
+        del self._row_born[len(self._lines):]
+        while len(self._row_born) < len(self._lines):
+            self._row_born.append(0.0)
+
+        if self._anim_mode == "line":
+            # 整行模式：新出现的完整行整行一起渐入；行内的字不再逐个重播。
+            # 残行只在"第一次出现"时记一次，之后往里塞字不重置 ——
+            # 否则每来一个字这行就重新亮一遍。
+            if self._partial and not old_partial:
+                self._partial_row_born = now
+            elif not self._partial:
+                self._partial_row_born = 0.0
+        else:
+            # 逐字模式：把「老残行 + 这一批新字」按字符切给新行。
+            # 换行那一刻这行里绝大多数字早就渐入完了，只有这一批新到的字
+            # 才该从 now 开始；以前整行一律记 now，于是收尾时整行又亮一遍。
+            src = old_partial + chunk
+            srcb = old_pb + [now] * len(chunk)
+            pos = 0
+            for ln in added:
+                j = src.find(ln, pos) if ln else -1
+                if j >= 0:
+                    borns = srcb[j:j + len(ln)]
+                    if len(borns) < len(ln):
+                        borns += [0.0] * (len(ln) - len(borns))
+                    pos = j + len(ln)
+                else:
+                    borns = [0.0] * len(ln)   # 对不上就当"早画完了"，宁可不动
+                self._char_born.append(borns)
+            del self._char_born[len(self._lines):]
+            while len(self._char_born) < len(self._lines):
+                self._char_born.append([0.0] * len(self._lines[len(self._char_born)]))
+            # 残行：长度会变，沿用老时间、只给新字记 now
+            j = src.find(self._partial, pos) if self._partial else -1
+            if j >= 0:
+                pb = srcb[j:j + len(self._partial)]
+                if len(pb) < len(self._partial):
+                    pb += [now] * (len(self._partial) - len(pb))
+            else:
+                pb = [now] * len(self._partial)
+            self._partial_born = pb
+            if self._partial and not old_partial:
+                self._partial_row_born = now
+            elif not self._partial:
+                self._partial_row_born = 0.0
+
         self._last_append = now
         self._render()
         self._start_anim()
@@ -572,8 +625,9 @@ class Overlay:
     def _anim_tick(self):
         self._anim_job = None
         self._render()
-        # 字还在陆续到达时循环就继续；停手 0.3 秒后自然结束
-        if time.time() - getattr(self, "_last_append", 0) < CHAR_ANIM_SEC + 0.06:
+        # 字还在陆续到达时循环就继续；停手一个淡入时长后自然结束
+        if time.time() - getattr(self, "_last_append", 0) < max(
+                CHAR_ANIM_SEC, LINE_ANIM_SEC) + 0.06:
             try:
                 self._anim_job = self.root.after(16, self._anim_tick)
             except Exception:
@@ -590,6 +644,8 @@ class Overlay:
         # 重排后老内容不再重放动画：出生时间全设 0（按"早已完成"处理）
         self._char_born = [[0] * len(ln) for ln in self._lines]
         self._partial_born = [0] * len(self._partial)
+        self._row_born = [0.0] * len(self._lines)
+        self._partial_row_born = 0.0
         self._char_items, self._row_texts, self._rows = [], [], 0
         try:
             self.text.delete("all")
@@ -643,12 +699,30 @@ class Overlay:
         now = time.time()
         fg = self.cfg["fg"]
         base = len(lines) - len(tail)
+        line_mode = self._anim_mode == "line"
         for i, ln in enumerate(tail):
+            items = self._char_items[i] if i < len(self._char_items) else []
+            if not items:
+                continue
+            if line_mode:
+                # 整行一个出生时间：整行同一个颜色一起变亮，行内不逐字
+                b = (self._row_born[base + i]
+                     if 0 <= base + i < len(self._row_born)
+                     else self._partial_row_born)
+                t = (now - b) / LINE_ANIM_SEC if b else 2.0
+                if t < 1.0:
+                    e = 1 - (1 - max(0.0, t)) ** 3      # 末尾减速
+                    try:
+                        tone = T._lerp(KEY_COLOR, fg, 0.08 + 0.92 * e)
+                        for k in range(min(len(ln), len(items))):
+                            cv.itemconfigure(items[k], fill=tone)
+                    except tk.TclError:
+                        return
+                continue
             if 0 <= base + i < len(self._char_born):
                 borns = self._char_born[base + i]
             else:
                 borns = self._partial_born
-            items = self._char_items[i] if i < len(self._char_items) else []
             for k in range(min(len(ln), len(items))):
                 b = borns[k] if k < len(borns) else 0
                 t = (now - b) / CHAR_ANIM_SEC if b else 2.0
@@ -700,6 +774,22 @@ class Overlay:
         except tk.TclError:
             row = []
         self._char_items[i] = row
+
+    def set_anim_mode(self, mode):
+        """切换文字动画：char = 打字机逐字淡入，line = 整行一次淡入。
+
+        两者互斥 —— 切到哪个就只跑哪个，绝不叠加。已经显示过的旧内容会重排
+        一遍（出生时间清零），不会因为切换而重播。
+        """
+        mode = "line" if str(mode) == "line" else "char"
+        if mode == self._anim_mode:
+            return
+        self._anim_mode = mode
+        self.cfg["anim_mode"] = mode
+        self._relayout()
+        self.save_geometry()
+        print(tr("[覆盖窗] 文字动画：%s")
+              % ("整行渐入" if mode == "line" else "逐字渐入"))
 
     def set_font_size(self, size, defer=True):
         """字号滑条：立即生效（重排 + 重画），写回文件由 save() 负责。
@@ -1721,10 +1811,10 @@ class Overlay:
             return state
 
         # ---- 分段按钮：选中的那格金线更亮、字变金
-        def seg(x, y, label, key, opts, default, w=78):
+        def seg(x, y, label, key, opts, default, w=78, on_pick=None, init=None):
             tk.Label(body, text=label, bg=ui["bg"], fg=ui["ink"],
                      font=T.body(10)).place(x=x - 172, y=y + 5)
-            state = [cfg.get(key, default)]
+            state = [init if init is not None else cfg.get(key, default)]
             if not any(v == state[0] for _, v in opts):
                 state[0] = default
             btns = []
@@ -1732,6 +1822,12 @@ class Overlay:
             def paint():
                 for b, v in btns:
                     b.set_kind("sel" if v == state[0] else "plate")
+
+            def pick(v):
+                state[0] = v
+                paint()
+                if on_pick:
+                    on_pick(v)
 
             # 按文字实际宽度排：英文比中文长，固定 78px 会被截断
             try:
@@ -1742,7 +1838,7 @@ class Overlay:
             cx = x
             for i, (lab, val) in enumerate(opts):
                 b = T.button(body, cx, y, widths[i], 28, lab, None, "plate", 9)
-                b._cmd = (lambda v=val: (state.__setitem__(0, v), paint()))
+                b._cmd = (lambda v=val: pick(v))
                 btns.append((b, val))
                 cx += widths[i] + 4
             paint()
@@ -1804,6 +1900,15 @@ class Overlay:
                  bg=ui["bg"], fg=ui["dim"], font=T.body(8), anchor="w",
                  justify="left", wraplength=320
                  ).place(x=562, y=234, width=320)
+
+        # 文字动画：两套互斥，选哪个就只跑哪个（点了立刻生效，不用等保存）
+        seg(660, 280, "文字动画", "anim_mode",
+            [("逐字渐入", "char"), ("整行渐入", "line")], "char",
+            on_pick=self.set_anim_mode, init=self._anim_mode)
+        tk.Label(body, text="逐字＝打字机＋每字淡入；整行＝整行一次淡入",
+                 bg=ui["bg"], fg=ui["dim"], font=T.body(8), anchor="w",
+                 justify="left", wraplength=340
+                 ).place(x=486, y=314, width=340)
 
         # ---- 接口
         sect(24, 396, "⑤ 接口")
@@ -2699,6 +2804,23 @@ class Overlay:
             if not self.ensure_text_layer():
                 self.typing = False
                 return
+
+        if self._anim_mode == "line":
+            # 整行模式：一次放一整行，行内不再逐字 —— 整行出现后自己整行渐入。
+            # 两种动画只在各自的模式里跑，不会「打完一遍再亮一遍」。
+            i = self.queue.find("\n")
+            n = (i + 1) if i >= 0 else len(self.queue)
+            n = max(1, min(n, 240))
+            chunk, self.queue = self.queue[:n], self.queue[n:]
+            try:
+                self._append_text(chunk)
+            except tk.TclError:
+                self.typing = False
+                return
+            # 行与行之间留出与逐字模式相当的时间（约一行四十来字）
+            delay = max(1, int(self.cfg["char_delay_ms"])) * len(chunk)
+            self.root.after(max(60, min(delay, 1200)), self.type_next)
+            return
 
         # 一次吐一小段：正常逐字，积压变多时成段推进（字仍然是一个个出来的）
         q = len(self.queue)
