@@ -84,6 +84,10 @@ GWL_EXSTYLE = -20
 WS_EX_LAYERED = 0x00080000
 WS_EX_TRANSPARENT = 0x00000020
 WS_EX_NOACTIVATE = 0x08000000
+WS_EX_TOOLWINDOW = 0x00000080
+WS_EX_APPWINDOW = 0x00040000
+SWP_NOZORDER = 0x0004
+SWP_FRAMECHANGED = 0x0020
 KEY_COLOR = "#010203"
 CHAR_ANIM_SEC = 0.3  # 单个字「由暗到亮」的淡入时长（秒）
 ANIM_PX = 16         # 保留：旧的行滑入动画用，现在字只做颜色渐入
@@ -159,6 +163,29 @@ def apply_exstyle(win, click_through):
         _user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style)
     except Exception as e:
         print(tr("[警告] 设置窗口样式失败：%s") % e)
+
+
+def show_in_taskbar(win, on=True):
+    """给无边框窗口加/去任务栏与 Alt-Tab 入口。
+
+    `overrideredirect(True)` 的窗口默认带 WS_EX_TOOLWINDOW，任务栏和 Alt-Tab
+    都看不到。设置窗一旦被别的置顶窗口压下去（或用户切到浏览器），
+    就没有任何入口能把它叫回来。换成 WS_EX_APPWINDOW 之后，
+    任务栏上会有一个按钮，点一下窗口就回来。
+    """
+    try:
+        hwnd = window_handle(win)
+        style = _user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+        if on:
+            style = (style | WS_EX_APPWINDOW) & ~WS_EX_TOOLWINDOW
+        else:
+            style = (style | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW
+        _user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style)
+        _user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0,
+                             SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER |
+                             SWP_NOACTIVATE | SWP_FRAMECHANGED)
+    except Exception:
+        pass
 
 
 def force_topmost(win, on=True):
@@ -331,35 +358,77 @@ class Overlay:
                 pass
         return False
 
-    def _sync_topmost(self):
-        """只管旁白那三层窗口的置顶。
-
-        设置窗一律不置顶 —— 它们和旁白窗同为 topmost 时，「谁后压谁在上」，
-        于是打开设置台再开提示词，设置台又被下一个心跳顶回去，子页面永远被父窗口盖住。
-        所以：有设置窗开着时，把旁白三层降下来；设置窗全关掉，再还回去。
-        """
-        on = bool(self.cfg.get("force_topmost", True)) and not self._settings_open()
-        if not on and getattr(self, "_top_state", None) is False:
-            return                       # 已经全降下来了，不必每 2 秒再 SetWindowPos 一次
-        try:
-            fg = _user32.GetForegroundWindow()
-        except Exception:
-            fg = 0
-        for w in self._overlay_wins():
-            if on and fg and window_handle(w) == fg:
-                continue                 # 正在拖的窗口不重排
+    def _z_order(self):
+        """从下往上：旁白三层 → 设置窗（先开的在下，后开的在上）。"""
+        seq = list(self._overlay_wins())
+        for w in list(self.dialogs):
+            if not self._alive(w):
+                continue
             try:
-                w.attributes("-topmost", bool(on))
+                if w.state() == "withdrawn":
+                    continue
             except Exception:
                 pass
-            force_topmost(w, on)
+            seq.append(w)
+        return seq
+
+    def _sync_topmost(self, force=False):
+        """旁白三层常驻置顶；设置窗开着时压在旁白层之上，后开的压先开的。
+
+        0.2.3 那版是「有设置窗就把旁白层降下来」，但设置窗自己也不置顶，
+        结果两边一起沉到游戏 / 浏览器下面，而它们又不在任务栏里，
+        只能靠再点一次按钮叫回来。现在的规则：
+
+          旁白三层  永远置顶（受「旁白窗置顶」开关控制）
+          设置窗    打开期间也置顶，并且排在旁白层上面
+          Z 序      SetWindowPos 是「后调用的在上」，所以先压旁白层，
+                    再按开窗顺序压设置窗 —— 顺序本身就是层级
+
+        用户正在操作我们某个窗口时不重排：那会打断输入，还会把父窗盖回子窗上。
+        """
+        on = bool(self.cfg.get("force_topmost", True))
+        seq = self._z_order()
+        overlay = self._overlay_wins()
+
+        if not force:
+            try:
+                fg = _user32.GetForegroundWindow()
+            except Exception:
+                fg = 0
+            if fg and any(window_handle(w) == fg for w in seq):
+                return
+            if not on and not self._settings_open() and getattr(self, "_top_state", None) is False:
+                return                   # 已经全降下来了，不必每 2 秒再 SetWindowPos 一次
+
+        for w in seq:
+            top = on if w in overlay else True
+            try:
+                w.attributes("-topmost", bool(top))
+            except Exception:
+                pass
+            force_topmost(w, bool(top))
         self._top_state = on
+
+    def _raise_dialog(self, win):
+        """把某个设置窗排到最上：先移到队尾，再整组按序重压。"""
+        try:
+            self.dialogs.remove(win)
+        except ValueError:
+            pass
+        self.dialogs.append(win)
+        self._sync_topmost(force=True)
+        try:
+            win.lift()
+            T.raise_win(win)
+        except Exception:
+            pass
 
     def set_force_topmost(self, on):
         """开关「始终置顶」：只作用于旁白三层窗口，并写回 overlay.json。"""
         self.cfg["force_topmost"] = bool(on)
         self._top_state = None           # 强制重新同步一次
-        self._sync_topmost()
+        # 点开关时前台就是设置窗，普通同步会直接返回 → 必须 force
+        self._sync_topmost(force=True)
         self.save_geometry()
         print(tr("[覆盖窗] 始终置顶 %s") % ("开启" if on else "关闭"))
 
@@ -1025,7 +1094,9 @@ class Overlay:
             win.update_idletasks()      # 先把首帧画出来
         except Exception:
             return
-        self._sync_topmost()
+        # 无边框窗口默认不在任务栏，压下去就找不回来；这里给它一个入口
+        show_in_taskbar(win, True)
+        self._sync_topmost(force=True)
         # 置顶 + 抢焦点放到下一拍：focus_force 会等窗口激活，
         # 放在显示路径上会把"见到窗口"这件事拖后 200~300ms。
         try:
@@ -1034,40 +1105,15 @@ class Overlay:
             pass
 
     def _flash_front(self, win):
-        """把刚打开（或重复点开）的设置窗顶到最前，之后自动交还层级。
+        """把刚打开（或重复点开）的设置窗排到最上，并让它拿到焦点。
 
-        设置窗不做长期置顶 —— 长期置顶会让设置台和子页面互相盖。
-        但「打开那一刻必须能盖过游戏」：暗黑地牢在前台时，一个普通层的
-        Tk 窗口可能被压在后面，玩家看到的就是"点了没反应"。
-
-        所以：置顶 + 抢焦点，之后每 2 秒检查一次 —— 没焦点就降回普通层，
-        一直用着就继续保持。任何时刻最多只有一个设置窗在上面。
+        设置窗开着期间一直是置顶的（见 _sync_topmost），层级按开窗顺序排：
+        旁白三层 < 先开的设置窗 < 后开的设置窗。这里做两件事：
+        把它挪到队尾（最新 = 最上），按序重压一遍，再抢焦点。
         """
+        self._raise_dialog(win)
         try:
-            win.attributes("-topmost", True)
-            win.lift()
-            T.raise_win(win)
             win.focus_force()
-        except Exception:
-            pass
-
-        def settle():
-            try:
-                if not self._alive(win):
-                    return
-                if win.focus_displayof() is not None:
-                    win.after(2000, settle)      # 还在用，继续保持
-                    return
-                win.attributes("-topmost", False)
-                win._flash_armed = False
-            except Exception:
-                pass
-
-        try:
-            if getattr(win, "_flash_armed", False):
-                return                            # 已经有一条 settle 链在守
-            win._flash_armed = True
-            win.after(2500, settle)
         except Exception:
             pass
 
@@ -1754,7 +1800,7 @@ class Overlay:
         top_btn._cmd = flip_top
         tk.Label(body, text="旁白窗置顶", bg=ui["bg"], fg=ui["ink"],
                  font=T.body(10)).place(x=562, y=213)
-        tk.Label(body, text="只作用于旁白窗；每 2 秒重压一次。设置页不置顶",
+        tk.Label(body, text="只作用于旁白窗；每 2 秒重压一次。设置页会盖在旁白窗之上",
                  bg=ui["bg"], fg=ui["dim"], font=T.body(8), anchor="w",
                  justify="left", wraplength=320
                  ).place(x=562, y=234, width=320)

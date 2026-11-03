@@ -235,11 +235,11 @@
   "已保存「%s」· 重建知识库也不会丢": "Saved \"%s\" · survives a library rebuild",
   "先在左边选一条，再保存": "Pick an entry on the left first, then save",
   "旁白窗置顶": "Keep narration window on top",
-  "只作用于旁白窗；每 2 秒重压一次。设置页不置顶": "Affects the narration window only; re-applied every 2 s. Settings pages are not kept on top",
   "记录会出现在这里：跑一段旁白，再点齿轮 →「调试记录」刷新。": "Records appear here: play a while, then click the gear → Debug log and refresh.",
   "点右上角齿轮打开设置": "Click the gear at the top right to open settings",
   "○ 还没填 —— 点旁白窗右上角齿轮，在「③ 覆盖窗」下面填": "○ Empty — click the gear at the top right of the overlay and fill it under ③ Overlay",
   "还是要启动吗？（启动后点右上角齿轮 →「路径…」手动指一下）": "Start anyway? (Click the gear at the top right → Paths to point it manually)",
-  "启动后窗口会收起；再双击 exe 可停止。游戏请用窗口化 / 无边框全屏，点旁白窗右上角的齿轮调设置。右上角地球仪可切换界面语言 / Language": "The window minimizes once narration starts; double-click the exe again to stop. Run the game windowed / borderless fullscreen, then click the gear at the top right of the overlay for settings. Use the globe icon at the top right to switch the interface language / 切换语言"
+  "启动后窗口会收起；再双击 exe 可停止。游戏请用窗口化 / 无边框全屏，点旁白窗右上角的齿轮调设置。右上角地球仪可切换界面语言 / Language": "The window minimizes once narration starts; double-click the exe again to stop. Run the game windowed / borderless fullscreen, then click the gear at the top right of the overlay for settings. Use the globe icon at the top right to switch the interface language / 切换语言",
+  "只作用于旁白窗；每 2 秒重压一次。设置页会盖在旁白窗之上": "Affects the narration window only; re-applied every 2 s. Settings pages stack above the narration window"
  }
 }
