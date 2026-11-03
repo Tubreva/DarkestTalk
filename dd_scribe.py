@@ -448,7 +448,7 @@ class Roster:
             d = json.load(open(self.path, encoding="utf-8"))
         except Exception:
             return False
-        heroes, pairs, by_name = {}, set(), {}
+        heroes, pairs, by_name, by_class = {}, set(), {}, {}
         root = d.get("base_root", {})
         for guid, h in (root.get("heroes") or {}).items():
             try:
@@ -483,14 +483,26 @@ class Roster:
             pairs.add((guid, info["class"]))
             if info["name"]:
                 by_name[info["name"]] = info
+            # mod 英雄在战斗里的 guid 会和名册对不上（实测兰博库尔 名册 138 / 战斗 528），
+            # 所以再留一条"按职业找"的路；同职业多人时优先正在出击的
+            old_h = by_class.get(info["class"])
+            if old_h is None or (info.get("status") == 1 and old_h.get("status") != 1):
+                by_class[info["class"]] = info
         self.heroes, self.pairs, self.by_name = heroes, pairs, by_name
+        self.by_class = by_class
         # 最近一次出击选的队伍（进副本前后都可能还留着），作为补队伍的备用来源
         lp = (root.get("last_party") or {}).get("last_party_guids") or []
         self.last_party = [str(g) for g in lp]
         return True
 
     def is_hero(self, guid, cls):
-        return (str(guid), cls) in self.pairs
+        if (str(guid), cls) in self.pairs:
+            return True
+        # mod 英雄的战斗 guid 可能和名册里那个不是同一个（实测 528 vs 138）：
+        # 只要名册里有这个职业，就别把他当成敌人，否则 RERANK 会把他塞进
+        # enemy_classes，之后每次出手都被按敌方处理。
+        h = getattr(self, "by_class", {}).get(cls)
+        return bool(h) and not h.get("dead")
 
 
 
@@ -743,6 +755,7 @@ class Scribe:
         self.diseases = set()
         self.disease_notes = {}   # id -> {cls, effects, tip, name}，给「健康状态」补注释
         self.dead_guids = set()   # 本次运行里已经播报过阵亡的 guid（防止重复）
+        self._unknown_seen = set()  # 认不出阵营的名字（只记一次日志，不刷屏）
         self.known_dead = set()   # 启动时就在墓园里的 guid：他们"活过来"要单独播报
         self._death_at = {}       # guid -> 看到死亡行的本地时间，防"用死前名册判复活"
         self._death_week = {}     # guid -> 死亡时是第几周：死亡当周不可能复活
@@ -1688,7 +1701,8 @@ class Scribe:
                 pos = 0
             cell = {"cls": cls, "pos": pos, "rank": rm.group(3)}
             if self.roster.is_hero(guid, cls):
-                info = self.roster.heroes.get(guid)
+                info = (self.roster.heroes.get(guid)
+                        or getattr(self.roster, "by_class", {}).get(cls))
                 # 已经阵亡的人不该再出现在站位里。有的 mod / 读档会让他的槽位
                 # 继续被刷新，如果照单全收，就会出现"人已经埋了还每回合写着"。
                 if str(guid) in getattr(self, "dead_guids", set()):
@@ -1839,8 +1853,17 @@ class Scribe:
         if st in ("bs_turn_do_skill", "bs_turn_wait_to_do_skill") and self.mode == "combat":
             if self.action is None and self.actor:
                 name, side, cls = self.actor_label(self.actor)
-                if side in ("enemy", "unknown") and self.battle is not None:
+                # 只有明确是敌方才进敌人名单。unknown 多半是本地化缺失的 mod 英雄
+                # （战斗日志里用职业名"神子"，名册里却是"兰博库尔"，guid 也不同），
+                # 以前一并塞进 enemies，卡里就多了个"敌人：神子"。
+                if side == "enemy" and self.battle is not None:
                     self.battle["enemies"].add(name)
+                elif side == "unknown":
+                    key = (self.actor, cls)
+                    if key not in self._unknown_seen:
+                        self._unknown_seen.add(key)
+                        print("[阵营] 认不出「%s」，这一拍的出手先不写进卡"
+                              % self.actor)
                 self.action = {"actor": name, "side": side, "cls": cls, "at": ts,
                                "round": self.battle["round_no"] if self.battle else 0,
                                "rolls": [], "crit": False, "kill": 0, "heal": 0}
@@ -2991,7 +3014,9 @@ def scene_to_facts(sc, loc, lean=False):
             lines.append("（上一回合概况，只用于理解局势，禁止写进正文：" + agg_txt + "）")
         lines.append("（这一回合发生的事，仅限描写此处内容）")
         hero_acts = [a for a in newest if a.get("side") == "hero"]
-        foe_acts = [a for a in newest if a.get("side") in ("enemy", "unknown")]
+        # unknown 不算敌人：以前把认不出的 mod 英雄写在"敌方出手"里，
+        # 看起来就是我方在打自己人。宁可这一条不出，也不写错阵营。
+        foe_acts = [a for a in newest if a.get("side") == "enemy"]
         if hero_acts:
             lines.append("我方出手：")
             lines += [line(a) for a in hero_acts]
