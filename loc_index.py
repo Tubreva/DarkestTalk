@@ -1054,9 +1054,9 @@ def main():
     json.dump(zh, open(p_loc, "w", encoding="utf-8"), ensure_ascii=False)
     # 只存「xml 查不到」的那部分：键名能拼出来的都已经进了 loc_zh.json，
     # 剩下的才是纯靠哈希才能取到的（mod 新增键），运行时按哈希兜底。
-    kept_zh = {k: v for k, v in zh2.items() if k not in covered}
+    kept_zh = {k: v for k, v in zh2.items() if k not in covered and v.strip()}
     kept_en = {k: v for k, v in en2.items()
-               if k not in covered and k not in kept_zh}
+               if k not in covered and k not in kept_zh and v.strip()}
     json.dump({"zh": {"%08x" % k: v for k, v in kept_zh.items()},
                "en": {"%08x" % k: v for k, v in kept_en.items()}},
               open(p_loc2, "w", encoding="utf-8"), ensure_ascii=False)
