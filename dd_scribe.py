@@ -756,6 +756,7 @@ class Scribe:
         self.disease_notes = {}   # id -> {cls, effects, tip, name}，给「健康状态」补注释
         self.dead_guids = set()   # 本次运行里已经播报过阵亡的 guid（防止重复）
         self._unknown_seen = set()  # 认不出阵营的名字（只记一次日志，不刷屏）
+        self._raw_seen = set()      # 本场日志里出现过的原始 actor 名
         self.known_dead = set()   # 启动时就在墓园里的 guid：他们"活过来"要单独播报
         self._death_at = {}       # guid -> 看到死亡行的本地时间，防"用死前名册判复活"
         self._death_week = {}     # guid -> 死亡时是第几周：死亡当周不可能复活
@@ -814,6 +815,16 @@ class Scribe:
         # 兜底：可能是 mod 英雄的别名，或没有任何本地化条目的怪
         for (g, c), h in self.heroes_in_raid.items():
             if h.get("name") == raw:
+                return h["name"], "hero", c
+
+        # 兜底 2：mod 英雄在战斗日志里用的是**职业名**（"神子"），而本地化是
+        # .loc2 新格式、映射库里没有这条（见 CHANGELOG）。这时如果本场我方
+        # 只剩一个人还没被任何名字认领，就认成他 —— 只有唯一候选才认，不猜。
+        if self.heroes_in_raid:
+            rest = [(g, c, h) for (g, c), h in self.heroes_in_raid.items()
+                    if (h.get("name") or "") not in self._raw_seen]
+            if len(rest) == 1 and rest[0][2].get("name"):
+                g, c, h = rest[0]
                 return h["name"], "hero", c
         return raw, "unknown", None
 
@@ -1733,6 +1744,7 @@ class Scribe:
         if am and self.mode == "combat":
             self.actor = am.group(1).strip()
             self.loc.observed.add(self.actor)
+            self._raw_seen.add(self.actor)
             return
 
         cm = RE_CHANCE.search(body)
