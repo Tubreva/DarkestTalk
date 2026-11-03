@@ -1531,9 +1531,7 @@ class Scribe:
             "actions": [a for rr in window for a in rr["actions"]],
             # 这一拍倒下的敌人：只知道"死了谁"，不知道是谁杀的。
             # 同一 window 里两只同名的怪各记一次，合并成「农工×2」。
-            "slain": ["%s×%d" % (n, c) if c > 1 else n
-                      for n, c in Counter(
-                          n for rr in window for n in rr.get("slain", [])).items()],
+            "slain": _slain_merge(window, b),
             # 后台解出来的 persist.raid.json 快照：敌方血量/状态、火把、突袭、回合
             "raid_live": raid_notes(getattr(self, "raid_live", None), self.loc,
                               getattr(self.roster, "heroes", None)),
@@ -1582,10 +1580,22 @@ class Scribe:
             # 就会写成"犁马放倒 1 个"，模型顺着编成"我方有人被击倒"。
             # 这里只记名字，由卡里单独一行说"这一拍倒下的敌人"。
             nm = (name or "").strip()
-            if nm and self.round is not None:
-                lst = self.round.setdefault("slain", [])
-                if nm not in lst:
-                    lst.append(nm)
+            if not nm:
+                return
+            # 同一场战斗里同一个 guid 只记一次。
+            # boss 血量归零时先打一条 death start，过一会儿复活，再被打死又打一条 ——
+            # 以前按"名字不在本回合列表里"判断，跨回合就会写成"倒下两次"
+            # （实测阎罗王 GUID 1765 在 01:32:14 和 01:33:43 各来了一次）。
+            if self.battle is not None:
+                seen = self.battle.setdefault("slain_guid", set())
+                if guid in seen:
+                    return
+                seen.add(guid)
+            item = {"guid": guid, "name": nm}
+            if self.round is not None:
+                self.round.setdefault("slain", []).append(item)
+            elif self.battle is not None:
+                self.battle.setdefault("slain_late", []).append(item)
             return
         # 日志可能是跨启动累积的：翻到上一趟的 death 行时，别当成本趟的阵亡
         start = (self.raid or {}).get("start") or ""
@@ -2701,6 +2711,28 @@ def _buff_text(bf):
     return txt
 
 
+def _slain_merge(window, battle=None):
+    """这一拍（可能跨几个回合）倒下的敌人 → [{"guid","name"}]，按 guid 去重。"""
+    out, seen = [], set()
+    src = [x for rr in window for x in (rr.get("slain") or [])]
+    if isinstance(battle, dict):
+        src += battle.get("slain_late") or []
+    for x in src:
+        if isinstance(x, dict):
+            g = str(x.get("guid") or "")
+            nm = (x.get("name") or "").strip()
+        else:
+            g, nm = "", str(x).strip()
+        if not nm:
+            continue
+        k = g or nm
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append({"guid": g, "name": nm})
+    return out
+
+
 def raid_notes(data, loc=None, heroes=None):
     """从 persist.raid.json 里挑出这一拍真能用的东西。
 
@@ -2737,7 +2769,7 @@ def raid_notes(data, loc=None, heroes=None):
             out["surprise"] = "敌方被我们打了措手不及"
         elif b.get("party_surprised"):
             out["surprise"] = "我方被伏击了"
-        foes, hits = [], {}
+        foes, hits, foe_ids = [], {}, []
         for v in (b.get("enemies") or {}).values():
             if not isinstance(v, dict):
                 continue
@@ -2750,6 +2782,8 @@ def raid_notes(data, loc=None, heroes=None):
                 names.setdefault(str(d["battle_guid"]), nm)
             if v.get("is_hero"):
                 continue
+            if d.get("battle_guid"):
+                foe_ids.append(str(d["battle_guid"]))
             bits = []
             hp = a.get("current_hp")
             if isinstance(hp, (int, float)):
@@ -2764,6 +2798,8 @@ def raid_notes(data, loc=None, heroes=None):
             foes.append("%s（%s）" % (nm, "；".join(bits)) if bits else nm)
         if foes:
             out["foes"] = foes[:6]
+        if foe_ids:
+            out["foe_ids"] = foe_ids      # 还在场上的怪：出现在这里就说明它没真死
         # 谁打的谁：每个单位身上记着"最后一次伤害来源"的 guid。
         # 只能还原"谁挨了谁的打"，给不出伤害数字。
         for v in (b.get("enemies") or {}).values():
@@ -2965,7 +3001,22 @@ def scene_to_facts(sc, loc, lean=False):
         # 倒下的敌人单独一行：日志不说"谁杀的"，所以不给任何出手者记击杀，
         # 否则会出现"犁马放倒 1 个"这种把敌人写成刽子手的句子。
         if sc.get("slain"):
-            lines.append("这一拍倒下的敌人：" + "、".join(sc["slain"][:6]))
+            # 存档里还在场上的 guid 不算真死：boss 血量归零会打一条 death start，
+            # 过一会儿又站起来（阎罗王就是），只看日志会把它写成"倒下两次"。
+            ids = {str(x) for x in ((sc.get("raid_live") or {}).get("foe_ids") or [])}
+            names = []
+            for x in sc["slain"]:
+                nm = (x.get("name") if isinstance(x, dict) else str(x)) or ""
+                g = str(x.get("guid") or "") if isinstance(x, dict) else ""
+                if ids and g and g in ids:
+                    continue
+                if nm:
+                    names.append(nm)
+            if names:
+                cnt = Counter(names)
+                lines.append("这一拍倒下的敌人："
+                             + "、".join("%s×%d" % (n, c) if c > 1 else n
+                                         for n, c in list(cnt.items())[:6]))
         rl = sc.get("raid_live") or {}
         if rl.get("surprise") and (sc.get("round_from") or 0) <= 1:
             lines.append("开打那一刻：" + rl["surprise"])
