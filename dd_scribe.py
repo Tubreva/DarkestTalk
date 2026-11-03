@@ -1527,8 +1527,11 @@ class Scribe:
             "corpses": self.corpse_note(),
             "party": self.party_names(),
             "actions": [a for rr in window for a in rr["actions"]],
-            # 这一拍倒下的敌人：只知道"死了谁"，不知道是谁杀的
-            "slain": [n for rr in window for n in rr.get("slain", [])],
+            # 这一拍倒下的敌人：只知道"死了谁"，不知道是谁杀的。
+            # 同一 window 里两只同名的怪各记一次，合并成「农工×2」。
+            "slain": ["%s×%d" % (n, c) if c > 1 else n
+                      for n, c in Counter(
+                          n for rr in window for n in rr.get("slain", [])).items()],
             # 后台解出来的 persist.raid.json 快照：敌方血量/状态、火把、突袭、回合
             "raid_live": raid_notes(getattr(self, "raid_live", None)),
             # 站位与"这一拍里的濒死/崩溃/美德"：都是当场事实，报完即弃
@@ -3734,7 +3737,7 @@ def main():
     scribe.refresh_fn = refresh_roster
 
     # ---- persist.raid.json：2.6MB、解一次两秒半，只能放后台线程
-    raid_live = {"t": 0.0, "data": None, "busy": False}
+    raid_live = {"t": 0.0, "data": None, "busy": False, "last_try": 0.0}
 
     def refresh_raid_bg():
         """后台解一次 raid 存档：敌方血量、眩晕/状态数、火把、突袭、任务详情。
@@ -3744,6 +3747,8 @@ def main():
         """
         if raid_live["busy"]:
             return
+        if time.time() - raid_live["last_try"] < 5:
+            return                      # 解一次两秒半，别让游戏频繁写档把 CPU 泡满
         if not (os.path.exists(args.jar) and os.path.exists(args.names)):
             return
         src = os.path.join(args.save_dir, "persist.raid.json")
@@ -3754,6 +3759,7 @@ def main():
         if m <= raid_live["t"]:
             return
         raid_live["busy"] = True
+        raid_live["last_try"] = time.time()
         dst = os.path.join(DATA, "probe", "raid_live.json")
 
         def work():
@@ -4006,10 +4012,12 @@ def main():
                     except Exception:
                         traceback.print_exc()
             reload_cfg_if_changed()
+            # 每轮都问一次：它自己看 busy 和存档 mtime，没变就只花一次 stat。
+            # 战斗卡要写敌方血量，快照越新越好 —— 塞在 20 秒的节奏里会慢半拍。
+            refresh_raid_bg()
             if args.decode_every and time.time() - last_decode > args.decode_every:
                 switched = follow_save_slot()
                 refresh_roster()
-                refresh_raid_bg()
                 if switched:
                     # 换了档：队伍按新档重读，别拿旧档的人继续写这一趟
                     try:
