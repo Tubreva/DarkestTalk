@@ -294,12 +294,63 @@ def _non_steam_save_candidates(game=""):
     return out
 
 
+def _save_mtime(prof):
+    """这一档最近被读写的时间（persist.game / persist.roster 里较新的那个）。"""
+    t = 0.0
+    for mark in ("persist.game.json", "persist.roster.json"):
+        try:
+            t = max(t, os.path.getmtime(os.path.join(prof, mark)))
+        except OSError:
+            pass
+    return t
+
+
+def profile_parent(save_dir):
+    """存档槽（profile_N）所在的目录。
+
+    Steam 版：…\\userdata\\<数字ID>\\262060\\remote        下面放 profile_0..9
+    非 Steam：玩家自己指的目录，下面同样放 profile_0..9
+    传进来的如果已经是"上面那层"（名字不是 profile_*），原样返回。
+    """
+    p = os.path.normpath(save_dir or "")
+    if not p:
+        return ""
+    if os.path.basename(p).lower().startswith("profile_"):
+        return os.path.dirname(p)
+    return p
+
+
+def profile_slots(save_dir=""):
+    """0–9 号存档槽，返回 [(编号, 路径, 最近读写时间, 是不是真存档)]。
+
+    只看存在且里面有 persist.* 的目录；编号 0–9 就是游戏里的 1–10 号存档。
+    """
+    parent = profile_parent(save_dir)
+    if not parent or not os.path.isdir(parent):
+        return []
+    out = []
+    for i in range(10):
+        p = os.path.join(parent, "profile_%d" % i)
+        if not os.path.isdir(p):
+            continue
+        out.append((i, p, _save_mtime(p), looks_like_save(p)))
+    return out
+
+
+def best_save(save_dir=""):
+    """在给定存档的同级槽位里，挑最近有读写活动的那一档。"""
+    slots = [s for s in profile_slots(save_dir) if s[3]]
+    if not slots:
+        return ""
+    return max(slots, key=lambda s: s[2])[1]
+
+
 def _newest_profile(root):
     """<Steam>\\userdata\\<账号>\\262060\\remote\\profile_* 里最近玩过的那个。
 
     一个账号下可能有 profile_0 / profile_9（多档位、联机档、mod 加的槽位），
     所以不能用固定名；只用"里面有 persist.game.json 或 persist.roster.json"
-    这一条判断它是不是真存档，再按 persist.game.json 的时间挑最新的。
+    这一条判断它是不是真存档，再按 persist 的时间挑最新的。
     """
     best, best_t = "", -1.0
     if not root:
@@ -308,11 +359,7 @@ def _newest_profile(root):
                                        "remote", "profile_*")):
         if not looks_like_save(prof):
             continue
-        t = 0.0
-        for mark in ("persist.game.json", "persist.roster.json"):
-            p = os.path.join(prof, mark)
-            if os.path.exists(p):
-                t = max(t, os.path.getmtime(p))
+        t = _save_mtime(prof)
         if t > best_t:
             best, best_t = prof, t
     return best
@@ -325,15 +372,20 @@ def find_save(game=""):
     j = load_json_config().get("save")
     if looks_like_save(j):
         return j
-    for root in _steam_roots():
-        p = _newest_profile(root)
-        if p:
-            return p
+    # 多个 Steam 根 / 多个账号：全都算一遍，取全局最新，而不是第一个命中的
+    best, best_t = "", -1.0
+    roots = list(_steam_roots())
     root = steam_root_of(game)          # 自定义 Steam 目录：从游戏目录反推
-    if root:
+    if root and root.lower() not in {r.lower() for r in roots}:
+        roots.append(root)
+    for root in roots:
         p = _newest_profile(root)
         if p:
-            return p
+            t = _save_mtime(p)
+            if t > best_t:
+                best, best_t = p, t
+    if best:
+        return best
     for cand in _non_steam_save_candidates(game):
         if looks_like_save(cand):
             return cand

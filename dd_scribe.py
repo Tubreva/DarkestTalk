@@ -3607,6 +3607,43 @@ def main():
             pass
 
     scribe.refresh_fn = refresh_roster
+
+    def follow_save_slot():
+        """玩家在游戏里换了存档槽（1–10 号）时，跟着换目录。
+
+        Steam 版多档交替玩的时候，一直读启动时那一个 profile_0 会把别的档的
+        队伍/血量当成这一趟的。这里每 20 秒看一次：
+          · paths.json 里手动指定了 save → 锁死，按它来（设置页「存档选择」写的就是它）
+          · 没指定 → 在当前这批 profile_0..9 里挑最近被写过的那一档
+        返回 True 表示确实换了档，调用方需要重读队伍。
+        """
+        try:
+            import paths as paths_mod
+        except Exception:
+            return False
+        manual = ""
+        try:
+            manual = (paths_mod.load_json_config().get("save") or "").strip()
+        except Exception:
+            pass
+        want = ""
+        if manual and paths_mod.looks_like_save(manual):
+            want = manual
+        else:
+            try:
+                want = paths_mod.best_save(args.save_dir) or ""
+            except Exception:
+                want = ""
+        if not want:
+            return False
+        if os.path.normcase(want) == os.path.normcase(args.save_dir):
+            return False
+        print("[存档] 切换到 %s（这一档最近有读写）"
+              % os.path.basename(os.path.normpath(want)))
+        args.save_dir = want
+        _roster_mtime[0] = 0.0       # 强制按新档重新解码
+        return True
+
     # 进副本那一刻（quest_start）用它补队伍：先读 persist.raid.json，再退到任务记录
     scribe.seed_fn = lambda: scribe.seed_party(
         args.save_dir, args.jar, args.names, os.path.join(DATA, "probe"))
@@ -3803,7 +3840,15 @@ def main():
                         traceback.print_exc()
             reload_cfg_if_changed()
             if args.decode_every and time.time() - last_decode > args.decode_every:
+                switched = follow_save_slot()
                 refresh_roster()
+                if switched:
+                    # 换了档：队伍按新档重读，别拿旧档的人继续写这一趟
+                    try:
+                        scribe.seed_party(args.save_dir, args.jar, args.names,
+                                          os.path.join(DATA, "probe"))
+                    except Exception:
+                        traceback.print_exc()
                 # 20 秒一次的新名册：这里最容易发现"有人被复活了"
                 scribe.reconcile_dead(notify=True)
                 drain()

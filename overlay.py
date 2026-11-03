@@ -1275,6 +1275,8 @@ class Overlay:
                     check()
             T.button(body, 678, y, 64, 26, "浏览…", browse, "plate", 9)
             y += 58
+        # 设置台里的「存档选择」改档时，把这个窗口的输入框一起改掉
+        self._paths_entries = entries
 
         status = tk.Label(body, text="", bg=ui["bg"], fg=ui["dim"], justify="left",
                           font=T.body(9))
@@ -2022,7 +2024,8 @@ class Overlay:
 
         def btn(x, y, w, t, cmd, primary=False):
             # 主操作 = 深红填充金边（游戏里的确认键），其余是近黑金线底板
-            T.button(body, x, y, w, 30, t, cmd, "red" if primary else "plate", 10)
+            return T.button(body, x, y, w, 30, t, cmd,
+                            "red" if primary else "plate", 10)
 
         # ---- 知识库（映射库）：状态 + 重建
         # 这份库决定「游戏里的东西叫什么名字」：它必须跟当前启用的 mod 一致，
@@ -2059,8 +2062,120 @@ class Overlay:
 
             threading.Thread(target=work, daemon=True).start()
 
-        btn(700, 340, 116, "重建知识库", kb_rebuild)
-        btn(586, 340, 104, "路径…", self.open_paths)
+        # ---- 存档槽：一局里交替玩 1–10 号档（profile_0…9）时自动跟最近的；
+        # 这里也可以手动锁一个。写进 paths.json 的 save，跟随进程 20 秒内换过来。
+        def pick_save(new_path):
+            try:
+                import paths as pm
+                cur = pm.load_json_config()
+                pm.save_json_config(cur.get("game", ""), new_path or "",
+                                    cur.get("workshop", ""), cur.get("mods", ""))
+            except Exception as e:
+                kb_line.config(text=tr("保存失败：%s") % e, fg="#d4232a")
+                return
+            # 「路径…」窗口开着的话，存档那一格一起改过来
+            ents = getattr(self, "_paths_entries", None)
+            if ents and "save" in ents:
+                try:
+                    ents["save"].delete(0, "end")
+                    if new_path:
+                        ents["save"].insert(0, new_path)
+                except Exception:
+                    pass
+            name = os.path.basename(os.path.normpath(new_path)) if new_path else "自动"
+            kb_line.config(text=tr("存档已设为 %s · 跟随进程最多 20 秒后换过来") % name,
+                           fg="#a9b58f")
+            try:
+                win.after(4500, kb_refresh)
+            except Exception:
+                pass
+
+        def show_save_menu(anchor):
+            """自绘下拉：tk.Menu 在 Windows 上自带一圈白边框和系统字体，和这套皮肤不搭。"""
+            try:
+                import paths as pm
+                cur = (pm.load_json_config().get("save") or "").strip()
+                now = cur
+                if not now:
+                    try:
+                        now = pm.resolve().get("save") or ""
+                    except Exception:
+                        now = ""
+                slots = pm.profile_slots(now)
+
+                rows = [("%s 自动（跟随最近使用的档）" % ("●" if not cur else "　"),
+                         "", True)]
+                for n, p, t, ok in slots:
+                    picked = os.path.normcase(p) == os.path.normcase(now)
+                    when = (time.strftime("%m-%d %H:%M", time.localtime(t))
+                            if t else "空档")
+                    rows.append(("%s %d 号 · profile_%d · %s"
+                                 % ("●" if picked else "　", n + 1, n, when),
+                                 p, ok))
+                if len(rows) == 1:
+                    rows.append(("　这个目录下没有 profile_0…9", None, False))
+
+                x = anchor.winfo_rootx()
+                y = anchor.winfo_rooty() + anchor.winfo_height() + 2
+                pop = tk.Toplevel(win)
+                pop.overrideredirect(True)
+                pop.attributes("-topmost", True)
+                pop.withdraw()
+                pop.configure(bg=T.LINE_END)       # 1px 暗铜外框，不要系统白边
+                inner = tk.Frame(pop, bg=T.PLATE)
+                inner.pack(fill="both", expand=True, padx=1, pady=1)
+
+                def close(_e=None):
+                    try:
+                        pop.grab_release()
+                    except Exception:
+                        pass
+                    try:
+                        pop.destroy()
+                    except Exception:
+                        pass
+
+                def choose(path):
+                    close()
+                    pick_save(path)
+
+                for label, path, ok in rows:
+                    row = tk.Label(inner, text=label, anchor="w",
+                                   bg=T.PLATE, fg=T.INK if ok else T.DIM,
+                                   font=T.body(10), padx=14, pady=5)
+                    row.pack(fill="x")
+                    if ok and path is not None:
+                        row.bind("<Enter>", lambda e, r=row: r.config(
+                            bg=T.CRIMSON, fg=T.GOLD))
+                        row.bind("<Leave>", lambda e, r=row: r.config(
+                            bg=T.PLATE, fg=T.INK))
+                        row.bind("<Button-1>", lambda e, p=path: choose(p))
+
+                def outside(e):
+                    x0, y0 = pop.winfo_rootx(), pop.winfo_rooty()
+                    if not (x0 <= e.x_root < x0 + pop.winfo_width()
+                            and y0 <= e.y_root < y0 + pop.winfo_height()):
+                        close()
+                pop.bind("<Button-1>", outside)
+                pop.bind("<Escape>", lambda e: close())
+
+                pop.update_idletasks()
+                pop.geometry("%dx%d+%d+%d"
+                             % (330, inner.winfo_reqheight() + 2, x, y))
+                pop.deiconify()
+                force_topmost(pop, True)           # 设置窗是置顶的，它得再高一档
+                try:
+                    pop.grab_set()
+                    pop.focus_force()
+                except Exception:
+                    pass
+            except Exception as e:
+                kb_line.config(text=tr("读不到存档槽：%s") % e, fg="#d4232a")
+
+        save_btn = btn(486, 340, 88, "存档选择", None)
+        save_btn._cmd = lambda: show_save_menu(save_btn)
+        btn(582, 340, 90, "路径…", self.open_paths)
+        btn(680, 340, 116, "重建知识库", kb_rebuild)
         # 知识库状态要读 manifest，第一次还要 import launch（约 70ms）。
         # 放到窗口出来之后再做，不压在打开的那一瞬间。
         try:
