@@ -2602,8 +2602,10 @@ def scene_to_facts(sc, loc, lean=False):
             lines.append("这一趟的同伴：" + "、".join(sc["party"]))
         else:
             lines.append("这一趟的同伴：尚未读到（不要编人名）")
-        lines.append("（一场新的地牢冒险开始了，接下来请根据你接收到的游戏信息，"
-                     "用连续的叙述描述在地牢里的探险队每一个回合发生的事情。）")
+        # 这里原来写的是"接下来请描述每一个回合发生的事情"，模型会当成
+        # "把整趟冒险开场写出来"，于是刚进地牢就安排敌人/遭遇。
+        # 出发这一拍只交代事实：人在入口，什么都还没碰上。
+        lines.append("（地牢入口，队伍刚进来。这一拍没有遭遇敌人，也没有拾得。）")
         return "\n".join(lines)
 
     if sc["kind"] == "death":
@@ -2751,7 +2753,13 @@ def scene_to_facts(sc, loc, lean=False):
         evs = [e for e in (sc["events"] or []) if e not in ("拾取", "loot")]
         if evs:
             lines.append("发生：" + "、".join(evs))
-        lines.append("（路上没有触发战斗：不要出现敌人，也不要写交手）")
+        # 空拍最容易出事：模型想凑戏，就凭空给你捡一袋金币。
+        # 有拾得时上面已经列了；没有就明确写"也没有拾得"，别只拦战斗。
+        if sc["loot"]:
+            lines.append("（路上没有触发战斗：不要出现敌人，也不要写交手）")
+        else:
+            lines.append("（这一拍没有战斗，也没有拾得："
+                         "不要出现敌人，不要写交手，也不要写捡到任何东西）")
         return "\n".join(lines)
 
     if sc["kind"] == "curio":
