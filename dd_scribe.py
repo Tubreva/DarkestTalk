@@ -1517,6 +1517,8 @@ class Scribe:
             "corpses": self.corpse_note(),
             "party": self.party_names(),
             "actions": [a for rr in window for a in rr["actions"]],
+            # 这一拍倒下的敌人：只知道"死了谁"，不知道是谁杀的
+            "slain": [n for rr in window for n in rr.get("slain", [])],
             # 站位与"这一拍里的濒死/崩溃/美德"：都是当场事实，报完即弃
             "field": self.field_rows(),
             "effects": self.collect_effects(),
@@ -1557,7 +1559,16 @@ class Scribe:
         guid = str(guid)
         info = self.roster.heroes.get(guid)
         if not info:
-            return                      # 敌方单位：不播报
+            # 敌方倒下。日志只打"有个单位死了"，**不给击杀者** ——
+            # 以前把 kill_monster 记到当前出手者头上，碰上"出手者自己被反伤打死"
+            # 就会写成"犁马放倒 1 个"，模型顺着编成"我方有人被击倒"。
+            # 这里只记名字，由卡里单独一行说"这一拍倒下的敌人"。
+            nm = (name or "").strip()
+            if nm and self.round is not None:
+                lst = self.round.setdefault("slain", [])
+                if nm not in lst:
+                    lst.append(nm)
+            return
         # 日志可能是跨启动累积的：翻到上一趟的 death 行时，别当成本趟的阵亡
         start = (self.raid or {}).get("start") or ""
         if start and ts and ts < start:
@@ -1695,9 +1706,20 @@ class Scribe:
             return
 
         km = RE_CRIT.search(body)
-        if km and self.action is not None:
-            self.action["crit"] = True
-            self.action["by_name"] = km.group(1)
+        if km:
+            who = (km.group(1) or "").strip()
+            # 这条暴击不一定属于"当前正在结算的那次出手"：反击、持续伤害、
+            # 多段技能都会让 'X landed a crit' 落在别人的 action 后面。
+            # 先在本回合已记录的出手里按名字找回它自己的那一条。
+            target = self.action
+            if who and self.round is not None:
+                for prev in reversed(self.round.get("actions") or []):
+                    if prev.get("actor") == who:
+                        target = prev
+                        break
+            if target is not None:
+                target["crit"] = int(target.get("crit") or 0) + 1
+                target["by_name"] = who
             return
 
         tm = RE_TRAIT.search(body)
@@ -1780,7 +1802,8 @@ class Scribe:
                 self._begin_party_sync()
             self.battle["round_no"] += 1
             self.actor = None
-            self.round = {"no": self.battle["round_no"], "t": ts, "actions": []}
+            self.round = {"no": self.battle["round_no"], "t": ts,
+                          "actions": [], "slain": []}
             return
 
         if st in ("bs_turn_do_skill", "bs_turn_wait_to_do_skill") and self.mode == "combat":
@@ -2684,9 +2707,13 @@ def scene_to_facts(sc, loc, lean=False):
                 if len(rolls) > 1:
                     bits.append("打向 %d 个目标" % len(rolls))
             if a.get("crit") and (hits > 0 or not rolls):
-                bits.append("其中一记是重手")
-            if a.get("kill"):
-                bits.append("放倒 %d 个" % a["kill"])
+                # 一次技能可能连出好几记暴击，写次数；方向决定用哪句
+                crit = a["crit"]
+                crit = int(crit) if isinstance(crit, int) else (1 if crit else 0)
+                if a.get("side") == "hero":
+                    bits.append("其中%d次是暴击，大快人心！" % crit)
+                else:
+                    bits.append("其中%d次是暴击，情况真是急转直下啊！" % crit)
             if a.get("heal"):
                 bits.append("治疗同伴 %d 次（日志不记治的是谁）" % a["heal"])
             if not bits:
@@ -2712,6 +2739,10 @@ def scene_to_facts(sc, loc, lean=False):
         if foe_acts:
             lines.append("敌方出手：")
             lines += [line(a) for a in foe_acts]
+        # 倒下的敌人单独一行：日志不说"谁杀的"，所以不给任何出手者记击杀，
+        # 否则会出现"犁马放倒 1 个"这种把敌人写成刽子手的句子。
+        if sc.get("slain"):
+            lines.append("这一拍倒下的敌人：" + "、".join(sc["slain"][:6]))
         if not (hero_acts or foe_acts):
             lines.append("（无人有效出手）")
 
