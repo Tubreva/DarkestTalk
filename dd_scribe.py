@@ -476,6 +476,8 @@ class Roster:
                 "quirks": list((r.get("quirks") or {}).keys()),
                 "kills": r.get("enemies_killed", 0),
                 "deaths_door": bool(r.get("visited_deaths_door")),
+                # 战斗中用：谁最后打的他（guid），用来还原"某敌人→某英雄"
+                "damage_source": a.get("damage_source_data", 0),
             }
             heroes[guid] = info
             pairs.add((guid, info["class"]))
@@ -1533,7 +1535,8 @@ class Scribe:
                       for n, c in Counter(
                           n for rr in window for n in rr.get("slain", [])).items()],
             # 后台解出来的 persist.raid.json 快照：敌方血量/状态、火把、突袭、回合
-            "raid_live": raid_notes(getattr(self, "raid_live", None)),
+            "raid_live": raid_notes(getattr(self, "raid_live", None), self.loc,
+                              getattr(self.roster, "heroes", None)),
             # 站位与"这一拍里的濒死/崩溃/美德"：都是当场事实，报完即弃
             "field": self.field_rows(),
             "effects": self.collect_effects(),
@@ -1643,7 +1646,8 @@ class Scribe:
         self.emit({"kind": "map_area", "t": a["enter"], "area_kind": a["kind"],
                    "area_id": a["id"], "steps": a["steps"], "loot": a["loot"][:12],
                    "events": a["events"], "ctx": self.party_context(),
-                   "raid_live": raid_notes(getattr(self, "raid_live", None))})
+                   "raid_live": raid_notes(getattr(self, "raid_live", None), self.loc,
+                              getattr(self.roster, "heroes", None))})
 
     # ---------------- 主解析
     def feed(self, line):
@@ -1905,7 +1909,9 @@ class Scribe:
         self._trim_party()
         self.prime_effects()          # 出发时身上就有的状态不算"刚发生"
         self.emit({"kind": "depart", "t": ts, "party": self.party_names(),
-                   "enemies": [], "ctx": self.party_context()})
+                   "enemies": [], "ctx": self.party_context(),
+                   "raid_live": raid_notes(getattr(self, "raid_live", None), self.loc,
+                                           getattr(self.roster, "heroes", None))})
 
     def _on_narration(self, entry, ts, audio=""):
         cn = NARR_CN.get(entry, entry)
@@ -2642,16 +2648,64 @@ def _as_float(v):
     return None
 
 
-def raid_notes(data):
+# 存档 buff_group 里的 stat_sub_type → 中文（对应本地化的
+# buff_stat_tooltip_combat_stat_* 那批键）
+STAT_SUB_CN = {
+    "attack_rating": "精准", "crit_chance": "暴击率",
+    "damage_low": "伤害", "damage_high": "伤害",
+    "defense_rating": "闪避", "protection_rating": "防御",
+    "max_hp": "最大生命", "speed_rating": "速度",
+    "stun_chance": "眩晕几率", "bleed_chance": "流血几率",
+    "blight_chance": "腐蚀几率", "move_chance": "位移几率",
+    "debuff_chance": "减益几率", "stress_dmg": "压力伤害",
+    "hp_dodge": "闪避", "riposte_on_hit_chance": "反击几率",
+    "riposte_on_miss_chance": "反击几率",
+}
+
+
+# 任务类型 → 这一趟要做什么（raid_instance.type）
+GOAL_CN = {
+    "explore": "把这层地牢探到底",
+    "explore_farm": "在农庄里一路推进",
+    "kill_boss": "找到并击杀这一层的头目",
+    "gather": "把指定的东西带回来",
+    "cleanse": "清除这一层的污染",
+    "wave": "在无尽波次里尽可能撑得久",
+    "inventory_activate": "用任务道具完成目标",
+}
+
+
+def _buff_text(bf):
+    """一条 buff → 「精准-20%（2 回合）」。认不出的属性直接丢掉，不写英文。"""
+    if not isinstance(bf, dict):
+        return ""
+    cn = STAT_SUB_CN.get((bf.get("stat_sub_type") or "").strip())
+    if not cn:
+        return ""
+    try:
+        amt = float(bf.get("amount"))
+    except (TypeError, ValueError):
+        return ""
+    # 存档里 ±0.x 是"乘算百分比"（-0.2 = -20%），±整数是加算点数（-2 = 速度-2）
+    txt = ("%s%+d%%" % (cn, round(amt * 100)) if 0 < abs(amt) <= 1
+           else "%s%+d" % (cn, round(amt)))
+    d = bf.get("duration")
+    if isinstance(d, int) and 0 < d <= 9:
+        txt += "（剩 %d 回合）" % d
+    return txt
+
+
+def raid_notes(data, loc=None, heroes=None):
     """从 persist.raid.json 里挑出这一拍真能用的东西。
 
     这个文件每回合都在更新，但 2.6MB、解一次两秒半，所以只在后台低频解一次，
     这里只取"看一眼就有用"的几个量（都在 base_root 下）：
-      battle.enemies[].data.actor  current_hp / stunned / buff_group / monster_class
+      battle.enemies[].data.actor  current_hp / stunned / buff_group / damage_source_data
       battle.party_surprised / monsters_surprised   谁被谁伏击
-      torchlight                                    火把亮度 0–100
+      torchlight                                    火把亮度 0–100（float 位模式）
       battle.round                                  第几回合
       raid_instance                                 这一趟的任务（类型/地牢/难度/长度）
+      party.inventory                               背包里还剩什么
     """
     if not isinstance(data, dict):
         return {}
@@ -2661,6 +2715,14 @@ def raid_notes(data):
         out["quest"] = {k: inst.get(k) for k in
                         ("id", "type", "dungeon", "difficulty", "length")
                         if inst.get(k) not in (None, "", 0)}
+
+    # guid → 名字：英雄先铺一遍，敌人在下面遍历时补
+    names = {}
+    if isinstance(heroes, dict):
+        for g, h in heroes.items():
+            if isinstance(h, dict) and h.get("name"):
+                names[str(g)] = h["name"]
+
     b = data.get("battle") or {}
     if isinstance(b, dict):
         if b.get("round"):
@@ -2669,14 +2731,18 @@ def raid_notes(data):
             out["surprise"] = "敌方被我们打了措手不及"
         elif b.get("party_surprised"):
             out["surprise"] = "我方被伏击了"
-        foes = []
+        foes, hits = [], {}
         for v in (b.get("enemies") or {}).values():
-            if not isinstance(v, dict) or v.get("is_hero"):
+            if not isinstance(v, dict):
                 continue
             d = v.get("data") or {}
             a = d.get("actor") or {}
             nm = (a.get("name") or "").strip()
             if not nm:
+                continue
+            if d.get("battle_guid"):
+                names.setdefault(str(d["battle_guid"]), nm)
+            if v.get("is_hero"):
                 continue
             bits = []
             hp = a.get("current_hp")
@@ -2684,15 +2750,71 @@ def raid_notes(data):
                 bits.append("剩 %.0f 点血" % hp)
             if a.get("stunned"):
                 bits.append("被眩晕")
-            nb = len(a.get("buff_group") or {})
-            if nb:
-                bits.append("%d 个状态" % nb)
-            foes.append("%s（%s）" % (nm, "、".join(bits)) if bits else nm)
+            tips = list(dict.fromkeys(
+                t for t in (_buff_text(x) for x in
+                            (a.get("buff_group") or {}).values()) if t))
+            if tips:
+                bits.append("、".join(tips[:2]))
+            foes.append("%s（%s）" % (nm, "；".join(bits)) if bits else nm)
         if foes:
             out["foes"] = foes[:6]
+        # 谁打的谁：每个单位身上记着"最后一次伤害来源"的 guid。
+        # 只能还原"谁挨了谁的打"，给不出伤害数字。
+        for v in (b.get("enemies") or {}).values():
+            if not isinstance(v, dict):
+                continue
+            a = (v.get("data") or {}).get("actor") or {}
+            nb = (a.get("name") or "").strip()
+            src = a.get("damage_source_data")
+            if not nb or not src:
+                continue
+            who = names.get(str(src))
+            if who and who != nb:
+                hits.setdefault(who, []).append(nb)
+        if hits:
+            out["hits"] = {k: v[:4] for k, v in hits.items()}
+        # 反过来：敌人的伤害落在哪个英雄身上（英雄的 damage_source 在名册里）
+        if isinstance(heroes, dict):
+            for h in heroes.values():
+                if not isinstance(h, dict) or h.get("status") != 1:
+                    continue        # 只算正在出击的，镇上的人有旧伤记录，别串进来
+                nb = (h.get("name") or "").strip()
+                src = h.get("damage_source")
+                if not nb or not src:
+                    continue
+                who = names.get(str(src))
+                if who and who != nb:
+                    hits.setdefault(who, []).append(nb)
+            if hits:
+                out["hits"] = {k: list(dict.fromkeys(v))[:4] for k, v in hits.items()}
+
     torch = _as_float(data.get("torchlight"))
     if torch is not None and -1 < torch <= 100.0:
         out["torch"] = int(round(torch))
+    # 背包：食物/铲子这些还剩多少（名字走本地化，补给品的键是 supply<id>）
+    try:
+        items = ((data.get("party") or {}).get("inventory") or {}).get("items") or {}
+        bagd = {}
+        for v in items.values():
+            if not isinstance(v, dict):
+                continue
+            n = v.get("amount") or 0
+            if not n:
+                continue
+            iid = (v.get("id") or "").strip()
+            if not iid:
+                nm = "食物" if v.get("type") == "provision" else "补给"
+            else:
+                nm = (loc.item(iid) if loc else "") or iid
+                if nm == iid and loc:
+                    alt = loc.item("supply" + iid)
+                    if alt and alt != "supply" + iid:
+                        nm = alt           # shovel → supplyshovel → 铲子
+            bagd[nm] = bagd.get(nm, 0) + n   # 同名的几堆合并
+        if bagd:
+            out["bag"] = ["%s×%d" % (k, v) for k, v in bagd.items()][:8]
+    except Exception:
+        pass
     return out
 
 
@@ -2704,6 +2826,11 @@ def scene_to_facts(sc, loc, lean=False):
         lines = ["【出发" + (" · " + tag if tag else "") + "】"]
         if meta:
             lines.append(meta)
+        rl = sc.get("raid_live") or {}
+        q = rl.get("quest") or {}
+        goal = GOAL_CN.get((q.get("type") or "").strip())
+        if goal:
+            lines.append("这一趟要做的事：" + goal)
         if sc.get("party"):
             lines.append("这一趟的同伴：" + "、".join(sc["party"]))
         else:
@@ -2780,6 +2907,10 @@ def scene_to_facts(sc, loc, lean=False):
                 lines.append("这些对手的手段（仅仅是它们会什么，不代表这一回合用了）："
                              + "；".join(tips))
 
+        # 存档里每个单位记着"最后一次伤害来源"，据此把这一下落到具体目标上。
+        # 只有命中次数 > 0 才写，免得把上一拍残留的来源写成本拍的战果。
+        tgt_map = (sc.get("raid_live") or {}).get("hits") or {}
+
         def line(a):
             who = safe_name(a["actor"])
             bits = []
@@ -2799,9 +2930,12 @@ def scene_to_facts(sc, loc, lean=False):
                     bits.append("其中%d次是暴击，情况真是急转直下啊！" % crit)
             if a.get("heal"):
                 bits.append("治疗同伴 %d 次（日志不记治的是谁）" % a["heal"])
+            tgt = tgt_map.get(a.get("actor"))
+            if tgt and hits > 0:
+                bits.append("打在 " + "、".join(tgt))
             if not bits:
                 bits.append("出手但没打中，也没治人")
-            return "· " + who + "：" + "，".join(bits)
+            return "· " + who + "：" + "，".join(bits).replace("！，", "！ ")
 
         # ② 这一拍里谁出手、中没中、谁倒下/崩溃/觉醒
         older = [a for a in sc["actions"] if a.get("round", focus) < focus]
@@ -2832,7 +2966,10 @@ def scene_to_facts(sc, loc, lean=False):
         if rl.get("foes"):
             # 快照可能比这一拍旧十几秒：只留"这一拍还在场上的"，免得写出已经倒下的
             alive = set(sc.get("enemies") or [])
-            foes = [f for f in rl["foes"] if not alive or f.split("（")[0] in alive]
+            dead = {n.split("×")[0] for n in (sc.get("slain") or [])}
+            foes = [f for f in rl["foes"]
+                    if (not alive or f.split("（")[0] in alive)
+                    and f.split("（")[0] not in dead]
             if foes:
                 lines.append("敌方当前血量：" + "、".join(foes))
         if rl.get("torch") is not None:
@@ -2859,6 +2996,10 @@ def scene_to_facts(sc, loc, lean=False):
                 if extra:
                     lines.append("· 状态｜%s（%s）：%s"
                                  % (p["name"], p["class"], "；".join(extra)))
+            # 背包跟在角色后面：还剩多少补给，决定"敢不敢继续往里走"
+            rlb = sc.get("raid_live") or {}
+            if rlb.get("bag"):
+                lines.append("背包：" + "、".join(rlb["bag"]))
         return "\n".join(lines)
 
     if sc["kind"] == "map_area":
