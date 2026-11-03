@@ -38,7 +38,7 @@ INCLUDE = [
     "launch.py", "launcher.py", "dd_scribe.py", "overlay.py", "theme.py",
     "prompts.py", "paths.py", "savedec.py", "loc_index.py", "housekeeping.py",
     "logexport.py", "version.py", "datadir.py", "i18n.py",
-    "knowledge.py",
+    "knowledge.py", "loc2.py",
     "lang",
     "config.example.json", "README.md", "CHANGELOG.md",
     "README-FIRST.txt", "LICENSE.txt", "THIRD-PARTY-NOTICES.md",

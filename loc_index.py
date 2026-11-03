@@ -34,6 +34,8 @@ import re
 import time
 from datetime import datetime
 
+import loc2
+
 # 游戏文本里的富文本标记：
 #   {colour_start|deathdoor} … {colour_end}   颜色
 #   {?hero_names}                             条件段落标记
@@ -209,13 +211,21 @@ def read_active_mods(game_json):
     return steam, local, raw
 
 
-def collect_files(game, steam=None, local=None, everything=False, order=None):
-    """返回 [(path, 来源标签)]，顺序即游戏加载顺序：本体 → DLC → mod（按启用列表）→ 未在列表中的其余。"""
+def collect_files(game, steam=None, local=None, everything=False, order=None,
+                  exts=None):
+    """返回 [(path, 来源标签)]，顺序即游戏加载顺序：本体 → DLC → mod（按启用列表）→ 未在列表中的其余。
+
+    exts 给定时按该后缀收集，并且会递归进 localization 的子目录
+    （新版 mod 把 .loc2 放在 localization/pc/ 里）。
+    """
+    base_exts = exts or (".string_table.xml",)
+    sub_exts = exts or (".xml",)
+    deep = bool(exts)
     out = []
     base = os.path.join(game, "localization")
     if os.path.isdir(base):
         for f in sorted(os.listdir(base)):
-            if f.endswith(".string_table.xml"):
+            if f.endswith(base_exts):
                 out.append((os.path.join(base, f), "base"))
 
     d0 = os.path.join(game, "dlc")
@@ -224,7 +234,7 @@ def collect_files(game, steam=None, local=None, everything=False, order=None):
             d1 = os.path.join(d0, name, "localization")
             if os.path.isdir(d1):
                 for f in sorted(os.listdir(d1)):
-                    if f.endswith(".xml"):
+                    if f.endswith(sub_exts):
                         out.append((os.path.join(d1, f), "dlc:" + name))
 
     mods_dir = mods_dir_of(game)
@@ -234,8 +244,15 @@ def collect_files(game, steam=None, local=None, everything=False, order=None):
         d1 = os.path.join(base, name, "localization")
         if not os.path.isdir(d1):
             return
+        if deep:
+            for dirpath, dirs, files in os.walk(d1):
+                dirs.sort()
+                for f in sorted(files):
+                    if f.endswith(sub_exts):
+                        out.append((os.path.join(dirpath, f), tag + ":" + name))
+            return
         for f in sorted(os.listdir(d1)):
-            if f.endswith(".xml"):
+            if f.endswith(sub_exts):
                 out.append((os.path.join(d1, f), tag + ":" + name))
 
     if order:                      # 按存档里的启用顺序逐个加载（后覆盖前）
@@ -550,6 +567,109 @@ def build(files, lang="schinese", fallback="english"):
             for k, vals in _parse_block(text, fallback).items():
                 en[k] = vals[0] if len(vals) == 1 else vals
     return zh, en
+
+
+def loc2_candidates(roots):
+    """猜一批「可能存在的本地化键名」。
+
+    .loc2 里只存 32 位哈希、不存键名，所以要反过来撞：本地化键都是
+    「固定前缀 + 磁盘上的 id」，把 id 从 heroes/ monsters/ shared/quirk/
+    枚举出来拼上去，算哈希查表，撞上的就等于把键名找回来了。
+    运行时的哈希兜底（见 dd_scribe.Loc）覆盖剩下的情况。
+    """
+    keys = []
+    for root, _tag in roots:
+        hd = os.path.join(root, "heroes")
+        if os.path.isdir(hd):
+            try:
+                names = os.listdir(hd)
+            except OSError:
+                names = []
+            for name in names:
+                if not os.path.isdir(os.path.join(hd, name)):
+                    continue
+                keys.append("hero_class_name_" + name)
+                # 职业介绍（公会/铁匠铺/营地）也是 mod 自己写的，xml 里往往没有
+                for pre in ("action_verbose_body_guild_",
+                            "action_verbose_body_blacksmith_",
+                            "action_verbose_body_camping_trainer_"):
+                    keys.append(pre + name)
+        md = os.path.join(root, "monsters")
+        if os.path.isdir(md):
+            for dirpath, _dirs, files in os.walk(md):
+                for fn in files:
+                    if not fn.endswith(".info.darkest"):
+                        continue
+                    mid = fn[:-len(".info.darkest")]
+                    stem = re.sub(r"[^0-9A-Za-z_]+$", "", mid)
+                    base = re.sub(r"_[A-Za-z]$", "", stem)
+                    for i in {mid, stem, base}:
+                        if not i:
+                            continue
+                        keys.append("str_monstername_" + i)
+                        keys.append("hero_class_name_" + i)
+                    try:
+                        txt = open(os.path.join(dirpath, fn), encoding="utf-8",
+                                   errors="replace").read()
+                    except OSError:
+                        continue
+                    for sid in SKILL_LINE_RE.findall(txt):
+                        keys.append("combat_skill_name_" + sid)
+                        keys.append("str_monster_skill_" + sid)
+        qd = os.path.join(root, "shared", "quirk")
+        if os.path.isdir(qd):
+            try:
+                names = os.listdir(qd)
+            except OSError:
+                names = []
+            for fn in names:
+                if not (fn.endswith(".json") and "quirk" in fn):
+                    continue
+                try:
+                    d = json.load(open(os.path.join(qd, fn), encoding="utf-8"))
+                except Exception:
+                    continue
+                qs = d.get("quirks", d)
+                items = (qs.items() if isinstance(qs, dict)
+                         else [(q.get("id"), q) for q in qs])
+                for qid, _q in items:
+                    if not qid:
+                        continue
+                    for pre in ("str_quirk_name_", "str_quirk_description_",
+                                "buff_rule_data_tooltip_"):
+                        keys.append(pre + str(qid))
+    return keys
+
+
+def merge_loc2(zh, en, zh2, en2, extra=()):
+    """把 .loc2 的内容并进 zh/en（按键名找回）。
+
+    返回 (补上的条数, 已被键名覆盖的哈希集合)。后者用来裁剪 loc2.json：
+    xml 里查得到的键不需要再存一份哈希。
+
+    已有的键一律不动：xml 里已经有译文的以 xml 为准。.loc2 的价值在于
+    **mod 自己新增的键**——它们通常只有 .loc2 一份（新格式），xml 里根本没有。
+    """
+    covered = set()
+    if not zh2 and not en2:
+        return 0, covered
+    seen, added = set(), 0
+    for k in list(zh) + list(en) + list(extra):
+        if not k or k in seen:
+            continue
+        seen.add(k)
+        hv = loc2.hash_key(k)
+        covered.add(hv)
+        v = zh2.get(hv)
+        if v:
+            if not zh.get(k):
+                zh[k] = v
+                added += 1
+            continue
+        v = en2.get(hv)
+        if v and not en.get(k):
+            en[k] = v
+    return added, covered
 
 
 def host_id(game_dir):
@@ -907,6 +1027,19 @@ def main():
     zh, en = build(files, args.lang)
 
     roots = asset_roots(args.game, steam, local, everything, order=raw)
+
+    # .loc2（新版本地化，mod 常用）：里面只有 32 位哈希、没有键名。
+    # 先按 xml 已有的键名 + 磁盘上的 id 拼出候选键名去撞，撞上的补进 zh/en；
+    # 原始哈希表另存 loc2.json，运行时按哈希兜底（见 dd_scribe.Loc）。
+    loc2_files = collect_files(args.game, steam, local, everything, order=raw,
+                               exts=(".loc2",))
+    paths2 = [p for p, _s in loc2_files]
+    zh2, en2 = loc2.read_pref(paths2, args.lang)
+    added, covered = merge_loc2(zh, en, zh2, en2, loc2_candidates(roots))
+    if paths2:
+        print("[loc2] %d 个文件，中 %d 条 / 英 %d 条，补进 %d 个新键"
+              % (len(paths2), len(zh2), len(en2), added))
+
     heroes = build_hero_kb(zh, en, roots)
     monsters = build_monster_kb(zh, en, roots)
     diseases = build_disease_kb(zh, en, roots)
@@ -915,9 +1048,18 @@ def main():
 
     os.makedirs(args.pack, exist_ok=True)
     p_loc = os.path.join(args.pack, "loc_zh.json")
+    p_loc2 = os.path.join(args.pack, "loc2.json")
     p_hero = os.path.join(args.pack, "heroes.json")
     p_mon = os.path.join(args.pack, "monsters.json")
     json.dump(zh, open(p_loc, "w", encoding="utf-8"), ensure_ascii=False)
+    # 只存「xml 查不到」的那部分：键名能拼出来的都已经进了 loc_zh.json，
+    # 剩下的才是纯靠哈希才能取到的（mod 新增键），运行时按哈希兜底。
+    kept_zh = {k: v for k, v in zh2.items() if k not in covered}
+    kept_en = {k: v for k, v in en2.items()
+               if k not in covered and k not in kept_zh}
+    json.dump({"zh": {"%08x" % k: v for k, v in kept_zh.items()},
+               "en": {"%08x" % k: v for k, v in kept_en.items()}},
+              open(p_loc2, "w", encoding="utf-8"), ensure_ascii=False)
     json.dump(heroes, open(p_hero, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     json.dump(monsters, open(p_mon, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     # 旧版产物：技能+台词拼的"职业卡"，运行时从未用过，留着只会误导
@@ -936,7 +1078,8 @@ def main():
         "mods": [] if everything else sorted(steam | local),
         "tables": len(files),
         "entries_zh": len(zh),
-        "schema": 7,
+        "loc2_entries": len(kept_zh),
+        "schema": 8,
         "heroes": len(heroes),
         "monsters": len(monsters),
     }
@@ -954,6 +1097,8 @@ def main():
         open(p_world, "w", encoding="utf-8").write(_wt)
 
     print("[输出] %s  (%.1f MB)" % (p_loc, os.path.getsize(p_loc) / 1048576))
+    print("[输出] %s  %d 条  (%.1f MB)"
+          % (p_loc2, len(kept_zh), os.path.getsize(p_loc2) / 1048576))
     print("[输出] %s  英雄 %d 个" % (p_hero, len(heroes)))
     print("[输出] %s  敌人 %d 个" % (p_mon, len(monsters)))
     tn, te = write_trinkets(args.pack, args.game, zh, raw)

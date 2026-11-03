@@ -35,6 +35,8 @@ import traceback
 from collections import Counter, deque
 from datetime import datetime
 
+import loc2
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 HERE_DIR = HERE
 # 玩家数据（config / 译名库 / 日志 / 解码产物）都在数据目录里，见 datadir.py
@@ -207,6 +209,9 @@ class Loc:
         self.zh = {}
         if path and os.path.exists(path):
             self.zh = json.load(open(path, encoding="utf-8"))
+        # .loc2（新版本地化）：只存 32 位哈希，没有键名。mod 自己加的键
+        # （比如 mod 英雄的职业名）往往只在这里有，所以按哈希兜底。
+        self.hz, self.he = {}, {}
         self._cache = {}
         self.observed = set()      # 本局日志里真实出现过的显示名
         self.trinkets = {}
@@ -214,6 +219,16 @@ class Loc:
         self.monsters_kb = {}      # 敌人 id → 名称 + 招式
         if path:
             base = os.path.dirname(path)
+            lp = os.path.join(base, "loc2.json")
+            if os.path.exists(lp):
+                try:
+                    d = json.load(open(lp, encoding="utf-8"))
+                    self.hz = {int(k, 16): v
+                               for k, v in (d.get("zh") or {}).items() if v}
+                    self.he = {int(k, 16): v
+                               for k, v in (d.get("en") or {}).items() if v}
+                except Exception:
+                    self.hz, self.he = {}, {}
             tp = os.path.join(base, "trinkets.json")
             if os.path.exists(tp):
                 try:
@@ -238,10 +253,21 @@ class Loc:
             except Exception:
                 self.ov = {}
 
+    def by_hash(self, key):
+        """.loc2 兜底：键名在 xml 里没有、但 .loc2 里有这个哈希时仍能取到译文。"""
+        if not self.hz or not key:
+            return None
+        h = loc2.hash_key(key)
+        v = self.hz.get(h)
+        if v is None:
+            v = self.he.get(h)
+        return v or None
+
     def candidates(self, key):
         v = self.zh.get(key)
         if not v:
-            return []
+            v = self.by_hash(key)
+            return [v] if v else []
         return list(v) if isinstance(v, list) else [v]
 
     def pick(self, key, prefer=None):
@@ -276,7 +302,7 @@ class Loc:
     def get(self, key, default=None):
         if key in self._cache:
             return self._cache[key]
-        v = self.zh.get(key)
+        v = self.zh.get(key) or self.by_hash(key)
         v = clean_markup(fix_mojibake(first(v))) if v else None
         self._cache[key] = v if v is not None else default
         return self._cache[key]
@@ -817,8 +843,8 @@ class Scribe:
             if h.get("name") == raw:
                 return h["name"], "hero", c
 
-        # 兜底 2：mod 英雄在战斗日志里用的是**职业名**（"神子"），而本地化是
-        # .loc2 新格式、映射库里没有这条（见 CHANGELOG）。这时如果本场我方
+        # 兜底 2：mod 英雄在战斗日志里用的是职业名，而这个职业没有任何
+        # 本地化条目（连 .loc2 里都没有，见 loc2.py）。这时如果本场我方
         # 只剩一个人还没被任何名字认领，就认成他 —— 只有唯一候选才认，不猜。
         if self.heroes_in_raid:
             rest = [(g, c, h) for (g, c), h in self.heroes_in_raid.items()
