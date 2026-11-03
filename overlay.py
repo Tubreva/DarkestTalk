@@ -1052,7 +1052,7 @@ class Overlay:
         try:
             if w.state() == "withdrawn":
                 w.deiconify()
-            self._sync_topmost()         # 先把旁白层降下来，免得父窗口压住它
+            self._sync_topmost()         # 重排一次：关掉的那个窗口可能还占着队尾
             self._flash_front(w)
             print(tr("[窗口] 「%s」已经开着，抬到最前") % (w.title() or key))
         except Exception:
@@ -1062,8 +1062,8 @@ class Overlay:
     def _own(self, key, win):
         """登记一个自建的设置窗。
 
-        设置窗自己不置顶，取而代之的是：开的时候把旁白三层降下来，
-        关掉最后一个时再还回去（见 _sync_topmost）。
+        设置窗登记进 dialogs 后，由 _sync_topmost 按「旁白三层 → 设置窗（旧→新）」
+        的顺序统一重压：它排在旁白层之上，后开的排在先开的之上，全程都置顶。
         """
         self.wins[key] = win
         self.dialogs.append(win)
@@ -2744,6 +2744,15 @@ def main():
     if args.duration:
         ov.root.after(int(args.duration * 1000), ov.root.destroy)
     print("[覆盖窗] DarkestTalk 已启动 · 点右上角齿轮打开设置")
+    # 每次都把「这份代码是什么时候写的」打进日志：改了 overlay.py 却没重启进程时，
+    # 日志里的代码时间会明显早于这次启动，一眼就能看出跑的是旧的。
+    try:
+        _mt = time.strftime("%m-%d %H:%M",
+                            time.localtime(os.path.getmtime(os.path.abspath(__file__))))
+        print("[覆盖窗] 代码 %s · 层级 旁白常驻置顶 / 设置窗压其上 · pid %d"
+              % (_mt, os.getpid()))
+    except Exception:
+        pass
     try:
         ov.root.mainloop()
     except KeyboardInterrupt:
