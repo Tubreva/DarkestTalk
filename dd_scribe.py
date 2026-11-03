@@ -28,6 +28,8 @@ import os
 import re
 import sys
 import subprocess
+import struct
+import threading
 import time
 import traceback
 from collections import Counter, deque
@@ -124,6 +126,13 @@ NARR_CN = {
     "camp": "扎营", "recruit_hero": "招募", "town_visit_start": "返回城镇",
     "upgrade_building": "升级建筑", "enter_building": "进入建筑",
     "battle_retreat_fail": "撤退失败",
+    # 以前没映射的（不补的话卡里会原样冒出英文 entry_type）
+    "combat_start": "遭遇战开始", "wave_transition": "下一波敌人",
+    "obstacle": "路上有障碍", "hunger_starve": "饥饿",
+    "inventory_full": "背包满了", "kill_hero": "同伴倒下",
+    "change_monster_class": "怪物异变", "dismiss_hero": "遣散同伴",
+    "quest_end_not_completed": "任务未完成", "enter_hallway": "进入走廊",
+    "half_health_half_stress": "半血半压",
 }
 
 
@@ -709,6 +718,7 @@ class Scribe:
         self.last_area_kind = ""  # 刚离开的那段是房间还是走廊（战斗就发生在那儿）
         self.battle = None
         self.round = None
+        self.raid_live = None      # 后台解出来的 persist.raid.json（敌方血量/火把/任务）
         self.actor = None
         self.action = None
         self.pending_chance = None
@@ -1519,6 +1529,8 @@ class Scribe:
             "actions": [a for rr in window for a in rr["actions"]],
             # 这一拍倒下的敌人：只知道"死了谁"，不知道是谁杀的
             "slain": [n for rr in window for n in rr.get("slain", [])],
+            # 后台解出来的 persist.raid.json 快照：敌方血量/状态、火把、突袭、回合
+            "raid_live": raid_notes(getattr(self, "raid_live", None)),
             # 站位与"这一拍里的濒死/崩溃/美德"：都是当场事实，报完即弃
             "field": self.field_rows(),
             "effects": self.collect_effects(),
@@ -1627,7 +1639,8 @@ class Scribe:
             return
         self.emit({"kind": "map_area", "t": a["enter"], "area_kind": a["kind"],
                    "area_id": a["id"], "steps": a["steps"], "loot": a["loot"][:12],
-                   "events": a["events"], "ctx": self.party_context()})
+                   "events": a["events"], "ctx": self.party_context(),
+                   "raid_live": raid_notes(getattr(self, "raid_live", None))})
 
     # ---------------- 主解析
     def feed(self, line):
@@ -2004,7 +2017,8 @@ class Scribe:
 
         if (self.area is not None and self.mode == "explore"
                 and entry in ("trap", "torchlight_out", "torchlight_full", "camp",
-                              "battle_retreat_fail", "enter_building", "loot")):
+                              "battle_retreat_fail", "enter_building", "loot",
+                              "obstacle", "hunger_starve", "inventory_full")):
             self.area["events"].append(cn)
 
 
@@ -2613,6 +2627,72 @@ def _effect_lines(sc):
     return lines
 
 
+def _as_float(v):
+    """游戏把 float 存成 32 位位模式（1120403456 → 100.0），也可能直接给 float。"""
+    if isinstance(v, float):
+        return v
+    if isinstance(v, int):
+        try:
+            return struct.unpack("<f", struct.pack("<I", v & 0xFFFFFFFF))[0]
+        except Exception:
+            return None
+    return None
+
+
+def raid_notes(data):
+    """从 persist.raid.json 里挑出这一拍真能用的东西。
+
+    这个文件每回合都在更新，但 2.6MB、解一次两秒半，所以只在后台低频解一次，
+    这里只取"看一眼就有用"的几个量（都在 base_root 下）：
+      battle.enemies[].data.actor  current_hp / stunned / buff_group / monster_class
+      battle.party_surprised / monsters_surprised   谁被谁伏击
+      torchlight                                    火把亮度 0–100
+      battle.round                                  第几回合
+      raid_instance                                 这一趟的任务（类型/地牢/难度/长度）
+    """
+    if not isinstance(data, dict):
+        return {}
+    out = {}
+    inst = data.get("raid_instance") or {}
+    if isinstance(inst, dict) and inst.get("id"):
+        out["quest"] = {k: inst.get(k) for k in
+                        ("id", "type", "dungeon", "difficulty", "length")
+                        if inst.get(k) not in (None, "", 0)}
+    b = data.get("battle") or {}
+    if isinstance(b, dict):
+        if b.get("round"):
+            out["round"] = b.get("round")
+        if b.get("monsters_surprised"):
+            out["surprise"] = "敌方被我们打了措手不及"
+        elif b.get("party_surprised"):
+            out["surprise"] = "我方被伏击了"
+        foes = []
+        for v in (b.get("enemies") or {}).values():
+            if not isinstance(v, dict) or v.get("is_hero"):
+                continue
+            d = v.get("data") or {}
+            a = d.get("actor") or {}
+            nm = (a.get("name") or "").strip()
+            if not nm:
+                continue
+            bits = []
+            hp = a.get("current_hp")
+            if isinstance(hp, (int, float)):
+                bits.append("剩 %.0f 点血" % hp)
+            if a.get("stunned"):
+                bits.append("被眩晕")
+            nb = len(a.get("buff_group") or {})
+            if nb:
+                bits.append("%d 个状态" % nb)
+            foes.append("%s（%s）" % (nm, "、".join(bits)) if bits else nm)
+        if foes:
+            out["foes"] = foes[:6]
+    torch = _as_float(data.get("torchlight"))
+    if torch is not None and -1 < torch <= 100.0:
+        out["torch"] = int(round(torch))
+    return out
+
+
 def scene_to_facts(sc, loc, lean=False):
     tag = _quest_tag(sc)
     meta = _quest_meta(sc)
@@ -2743,6 +2823,17 @@ def scene_to_facts(sc, loc, lean=False):
         # 否则会出现"犁马放倒 1 个"这种把敌人写成刽子手的句子。
         if sc.get("slain"):
             lines.append("这一拍倒下的敌人：" + "、".join(sc["slain"][:6]))
+        rl = sc.get("raid_live") or {}
+        if rl.get("surprise") and (sc.get("round_from") or 0) <= 1:
+            lines.append("开打那一刻：" + rl["surprise"])
+        if rl.get("foes"):
+            # 快照可能比这一拍旧十几秒：只留"这一拍还在场上的"，免得写出已经倒下的
+            alive = set(sc.get("enemies") or [])
+            foes = [f for f in rl["foes"] if not alive or f.split("（")[0] in alive]
+            if foes:
+                lines.append("敌方当前血量：" + "、".join(foes))
+        if rl.get("torch") is not None:
+            lines.append("火把亮度：%d/100" % rl["torch"])
         if not (hero_acts or foe_acts):
             lines.append("（无人有效出手）")
 
@@ -2784,6 +2875,9 @@ def scene_to_facts(sc, loc, lean=False):
         evs = [e for e in (sc["events"] or []) if e not in ("拾取", "loot")]
         if evs:
             lines.append("发生：" + "、".join(evs))
+        rl = sc.get("raid_live") or {}
+        if rl.get("torch") is not None:
+            lines.append("火把亮度：%d/100" % rl["torch"])
         # 空拍最容易出事：模型想凑戏，就凭空给你捡一袋金币。
         # 有拾得时上面已经列了；没有就明确写"也没有拾得"，别只拦战斗。
         if sc["loot"]:
@@ -3639,6 +3733,48 @@ def main():
 
     scribe.refresh_fn = refresh_roster
 
+    # ---- persist.raid.json：2.6MB、解一次两秒半，只能放后台线程
+    raid_live = {"t": 0.0, "data": None, "busy": False}
+
+    def refresh_raid_bg():
+        """后台解一次 raid 存档：敌方血量、眩晕/状态数、火把、突袭、任务详情。
+
+        这个文件每回合都写，但解码太慢 —— 压在主循环上会把旁白整段拖慢，
+        所以丢后台，解完直接换缓存；卡里用到的快照最多旧十几秒。
+        """
+        if raid_live["busy"]:
+            return
+        if not (os.path.exists(args.jar) and os.path.exists(args.names)):
+            return
+        src = os.path.join(args.save_dir, "persist.raid.json")
+        try:
+            m = os.path.getmtime(src)
+        except OSError:
+            return
+        if m <= raid_live["t"]:
+            return
+        raid_live["busy"] = True
+        dst = os.path.join(DATA, "probe", "raid_live.json")
+
+        def work():
+            try:
+                got = decode_save(args.jar, src, dst, args.names, timeout=60)
+                root = (got or {}).get("base_root") if isinstance(got, dict) else None
+                if isinstance(root, dict) and root:
+                    raid_live["data"] = root
+                    raid_live["t"] = m
+                    scribe.raid_live = root
+            except Exception:
+                pass
+            finally:
+                raid_live["busy"] = False
+
+        try:
+            threading.Thread(target=work, daemon=True).start()
+        except Exception:
+            raid_live["busy"] = False
+
+
     def follow_save_slot():
         """玩家在游戏里换了存档槽（1–10 号）时，跟着换目录。
 
@@ -3873,6 +4009,7 @@ def main():
             if args.decode_every and time.time() - last_decode > args.decode_every:
                 switched = follow_save_slot()
                 refresh_roster()
+                refresh_raid_bg()
                 if switched:
                     # 换了档：队伍按新档重读，别拿旧档的人继续写这一趟
                     try:
