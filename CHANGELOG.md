@@ -2,6 +2,38 @@
 
 ## 未发布（0.3.5 之后）
 
+### 修：诊断包导出是空壳（calls=0、没有 config、没有映射库）
+
+设置台的「导出日志」把**程序目录**当成数据目录传给了导出器：
+
+```python
+logexport.export(HERE, ...)   # HERE = DarkestTalk-0.3.5，那里没有 out/ 和 config.json
+```
+
+`launcher.py` / `launch.py` 传的是 `DATA`，只有覆盖窗这条路径传错。结果测试者拿到的
+`llm_calls.jsonl` 是 0 字节、`env.txt` 写着「映射库：尚未生成」「config.json：还没有」，
+反馈时等于没有证据。
+
+- `logexport.data_root()`：数据目录走 `datadir.get()`，拿不到才退回程序目录；
+  `__main__` 也改用它（直接 `python logexport.py` 不再导出空包）。
+- `logexport.out_base()`：**包仍落在程序目录的 `logs_export/`**（玩家知道去哪儿找），
+  只是从数据目录读源文件。三个入口位置统一。
+- `ov_pages.export_logs()`：`HERE` → `DATA`。
+
+实测（部署目录直接跑）：`calls: 40`，`dd_scribe.log` / `dd_scribe_prev.log` /
+`overlay.log` 齐全，`env.txt` 读到「映射库：276 个 mod」。
+
+### 改：user 模板指向真实存在的段落
+
+玩家模板里那句「正文必须覆盖【本轮要点】的每一条」指向一个**代码从不产出**的段
+（全仓 grep 无命中），模型只能自己猜要点在哪。改为
+
+> 正文必须覆盖上面事实卡与【这一趟里刚发生的变化】里写到的每一条；一条不漏，顺序不限。
+
+用「里写到的」而不是「的每一条」，是因为回城这类没有变化的回合会把整段
+`【这一趟里刚发生的变化】` 删掉（`_fill_template` 连标题一起删），
+硬指它就会又变成指向空处。
+
 ### 改：两个大文件拆成模块（纯搬运，行为不变）
 
 `dd_scribe.py` 4507 行、`overlay.py` 3006 行，改一处要翻很久。按职责整块搬走：

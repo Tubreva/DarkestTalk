@@ -47,6 +47,11 @@
 
 ## 已完成（近期，留档）
 
+- [x] **诊断包导出空壳**（`ov_pages` 传 `HERE` 而非 `DATA`）——设置台导出后
+      `llm_calls.jsonl` 0 字节、无 config、无映射库。修完实测 `calls: 40`，三个日志齐全。
+      包仍落程序目录 `logs_export/`，源从数据目录读。
+- [x] **user 模板指向真实段落**：`【本轮要点】`全仓不存在，改指事实卡 +
+      `【这一趟里刚发生的变化】`（措辞用「里写到的」，回城无变化段时不悬空）。
 - [x] 项目化：`PROJECT.md`（状态页）+ `BACKLOG.md` + 三个流程技能
       （dev / release / debug，在 `.workbuddy/skills/`）
 - [x] **大文件拆分**：`dd_scribe.py` 4507 → `dts_core/loc/data/scene/facts/llm` + 660 行入口；

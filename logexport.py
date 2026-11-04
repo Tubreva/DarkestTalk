@@ -34,6 +34,26 @@ MAX_CALLS = 40                        # llm_calls.jsonl 保留最近多少条
 MAX_LOG_BYTES = 4 * 1024 * 1024       # 单个日志最多拷这么多
 
 
+# ------------------------------------------------------------------ 目录
+def data_root():
+    """日志、debug.jsonl、config.json 真正所在的数据目录。
+
+    程序目录和数据目录是两处：`DarkestTalk-0.3.5` 只放代码，
+    `DarkestDungeon/DarkestTalkData` 才是 out/ 和 config.json 的家。
+    这里以前默认用了程序目录，导出的包永远是空的（calls=0、files=[]）。
+    """
+    try:
+        import datadir
+        return datadir.get()
+    except Exception:
+        return os.path.dirname(os.path.abspath(__file__))
+
+
+def out_base():
+    """诊断包落在程序目录下（玩家知道去哪儿找），数据仍从 data_root() 读。"""
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs_export")
+
+
 # ------------------------------------------------------------------ 脱敏
 def _mask(text, extra=()):
     """把用户名 / 主目录 / api_key 抹掉。返回 str。"""
@@ -258,8 +278,11 @@ README_TEXT = """这份文件夹是 DarkestTalk 的诊断包。
 
 
 def export(root, where=None, open_after=False):
-    """导出到 <root>/logs_export/<时间>_v<版本>/，返回文件夹路径。"""
-    base = where or os.path.join(root, "logs_export")
+    """导出到 <程序目录>/logs_export/<时间>_v<版本>/，返回文件夹路径。
+
+    `root` 必须是**数据目录**（out/ 和 config.json 在那儿），不是程序目录。
+    """
+    base = where or out_base()
     name = "%s_v%s" % (time.strftime("%Y%m%d_%H%M"), VERSION)
     out = os.path.join(base, name)
     n = 1
@@ -333,6 +356,5 @@ def open_folder(path):
 
 
 if __name__ == "__main__":
-    root = os.path.dirname(os.path.abspath(__file__))
-    p = export(root, open_after="--open" in sys.argv)
+    p = export(data_root(), open_after="--open" in sys.argv)
     print(p)

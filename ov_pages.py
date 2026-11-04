@@ -1342,10 +1342,14 @@ class OverlayPages:
 
     # ---------------- 导出日志（给测试者反馈用）
     def export_logs(self):
-        """把本次日志 + 完整的模型请求/返回 + 环境信息导出到程序目录，并打开它。"""
+        """把本次日志 + 完整的模型请求/返回 + 环境信息导出到程序目录，并打开它。
+
+        传 DATA（数据目录）而不是 HERE（程序目录）：日志与 debug.jsonl 都在数据目录，
+        传错只会导出一个空壳包（calls=0、files=[]）。
+        """
         try:
             import logexport
-            path = logexport.export(HERE, open_after=True)
+            path = logexport.export(DATA, open_after=True)
             print(tr("[日志] 已导出：%s") % path)
             return path
         except Exception as e:
