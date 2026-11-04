@@ -44,6 +44,39 @@ CACHE = os.path.join(OUT, ".python")
 CHILD_LOG = os.path.join(OUT, "launcher.log")
 CREATE_NO_WINDOW = 0x08000000
 
+# ---- 置顶：启动窗要自己一直压住 Z 序
+# 旁白窗每 2 秒重压一次（overlay.keep_on_top），设置页/子页面也是置顶的；
+# 启动器以前只在开的瞬间压 1.2 秒就放手，之后被顶下去就再也回不来。
+# 这里改成定时重压，周期比旁白窗短，保证玩家点开时一定在最上面。
+HWND_TOPMOST = -1
+SWP_NOSIZE = 0x0001
+SWP_NOMOVE = 0x0002
+SWP_NOACTIVATE = 0x0010
+KEEP_TOP_MS = 600
+
+try:
+    import ctypes.wintypes as _wt
+    _user32 = ctypes.windll.user32
+    # 64 位下句柄 8 字节，不写死参数类型会被截断，SetWindowPos 静默失败
+    _user32.GetParent.argtypes = [_wt.HWND]
+    _user32.GetParent.restype = _wt.HWND
+    _user32.SetWindowPos.argtypes = [_wt.HWND, _wt.HWND, ctypes.c_int,
+                                     ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                     ctypes.c_uint]
+    _user32.SetWindowPos.restype = _wt.BOOL
+except Exception:                  # 非 Windows 上跑语法检查时不至于炸
+    _wt = None
+    _user32 = None
+
+
+def real_hwnd(win):
+    """Tk 窗口 → 真正的顶层 HWND（无边框时 winfo_id 本身就是）。"""
+    try:
+        win.update_idletasks()
+        return _user32.GetParent(win.winfo_id()) or win.winfo_id()
+    except Exception:
+        return 0
+
 
 def _log(msg):
     """启动器自己的诊断日志（窗口版没有控制台，出问题只能靠它）。"""
@@ -287,14 +320,16 @@ class Launcher:
         self.win.protocol("WM_DELETE_WINDOW", self.on_close)
         self.win.report_callback_exception = _log_exc
         T.shell(self.win, "DarkestTalk", self.on_close, 640 + 2 * T.PAD, 470 + 2 * T.PAD)
-        # 双击启动时保证窗口在前台：无边框窗口不会自动抢焦点，先压 1.2 秒再放开
+        # 双击启动时保证窗口在前台：无边框窗口不会自动抢焦点。
+        # 而且必须**一直**压着：旁白窗每 2 秒重压一次 Z 序，启动窗只在开头
+        # 压 1.2 秒就放手的话，一进游戏就会被盖到下面，退出后也不回来。
         try:
             self.win.attributes("-topmost", True)
             self.win.lift()
             self.win.focus_force()
-            self.win.after(1200, lambda: self.win.attributes("-topmost", False))
         except Exception:
             pass
+        self.keep_top()
 
         body = T.content(self.win, 640, 436)
         self.body = body
@@ -535,6 +570,31 @@ class Launcher:
         self.btn_start.set_text("运行中…" if running else "开始旁白")
         self.btn_stop.enable(running)
 
+    # ---------------- 置顶
+    def press_top(self):
+        """把启动窗压回最上层。收起来（withdraw）或不可见时直接跳过。"""
+        if _user32 is None:
+            return
+        try:
+            if not self.win.winfo_exists() or not self.win.winfo_viewable():
+                return
+            hwnd = real_hwnd(self.win)
+            if not hwnd:
+                return
+            _user32.SetWindowPos(_wt.HWND(hwnd), _wt.HWND(HWND_TOPMOST),
+                                 0, 0, 0, 0,
+                                 SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE)
+        except Exception:
+            pass
+
+    def keep_top(self):
+        """定时重压。周期取 0.6 秒——比旁白窗的 2 秒勤，才能压得住它。"""
+        self.press_top()
+        try:
+            self.win.after(KEEP_TOP_MS, self.keep_top)
+        except tk.TclError:
+            pass
+
     def start(self):
         if self.proc and self.proc.poll() is None:
             return
@@ -642,6 +702,7 @@ class Launcher:
                 self.win.lift()
             except Exception:
                 pass
+            self.press_top()          # 重新露出来时立刻压回顶层
             self.set_running_ui(False)
             if rc and rc not in (0, 1):
                 self.status.configure(
