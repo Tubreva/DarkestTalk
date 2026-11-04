@@ -400,6 +400,64 @@ class Loc:
                 or self.pick("str_inventory_description_" + iid.replace("-", ""))
                 or "")
 
+    def _rev_index(self, prefix, suffix=""):
+        """{id 的 53 哈希: 明文 id}；同一个前缀只扫一次。
+
+        mod 在存档里把 id 写成哈希（`h*53`），键名却是明文，
+        所以要靠这张反查表把哈希变回 id，才能拼出本地化键。
+        """
+        cache = self.__dict__.setdefault("_rev_cache", {})
+        tag = (prefix, suffix)
+        if tag in cache:
+            return cache[tag]
+        idx = {}
+        n = len(prefix)
+        for k in self.zh:
+            if not k.startswith(prefix):
+                continue
+            if suffix:
+                if not k.endswith(suffix) or len(k) <= n + len(suffix):
+                    continue
+                sub = k[n:-len(suffix)]
+            else:
+                sub = k[n:]
+            if sub:
+                idx.setdefault(loc2.hash_key(sub), sub)
+        cache[tag] = idx
+        return idx
+
+    def rev_lookup(self, eid, prefix, suffix=""):
+        """id → 本地化文本：先按明文查，数字再按 53 哈希反查明文 id。"""
+        if eid in (None, ""):
+            return ""
+        sub = _txt(eid).strip()
+        if not sub:
+            return ""
+        v = self.pick(prefix + sub + suffix)
+        if v:
+            return v
+        try:
+            num = int(sub) & 0xFFFFFFFF
+        except Exception:
+            return ""
+        real = self._rev_index(prefix, suffix).get(num)
+        return self.pick(prefix + real + suffix) if real else ""
+
+    def town_event(self, eid, kind="title"):
+        """城镇事件 id → 标题 / 说明。
+
+        mod 的城镇事件在 persist.town_event.json 里存的是**明文 id 的 53 哈希**
+        （如 1309147751 = hash("yama_boss_event")），本体事件存的才是明文。
+        以前只按明文查，于是 mod 事件整条被丢掉（「冥界之主的恩赐」就是这么没了）。
+        """
+        return self.rev_lookup(eid, "town_event_%s_" % kind)
+
+    def town_event_title(self, eid):
+        return self.town_event(eid, "title")
+
+    def town_event_desc(self, eid):
+        return self.town_event(eid, "description")
+
     def curio(self, cid):
         """奇物 id → 界面显示名（书堆 / 光明祭坛 …）。"""
         if not cid:
@@ -588,12 +646,14 @@ class Campaign:
         for k, v in ch.items():
             if isinstance(v, dict) and v.get("rtti") == 844919810:
                 eid = v.get("town_event_result_id")
-        eid = self._clean(eid) if isinstance(eid, str) else eid
-        if not isinstance(eid, str) or not eid:
-            return {}                     # mod 事件是哈希，解析不了就交给文件兜底
-        return {"id": eid,
-                "title": self.loc.pick("town_event_title_" + eid) or "",
-                "desc": self.loc.pick("town_event_description_" + eid) or ""}
+        if isinstance(eid, str):
+            eid = self._clean(eid)
+        if eid in (None, ""):
+            return {}
+        # mod 事件这里是 int（明文 id 的哈希），交给 loc 反查
+        return {"id": _txt(eid),
+                "title": self.loc.town_event_title(eid) or "",
+                "desc": self.loc.town_event_desc(eid) or ""}
 
     @staticmethod
     def _clean(v):
@@ -743,12 +803,39 @@ def load_json_tolerant(path):
 
 
 # ------------------------------------------------------------------ 解析器
+_SENT_RE = re.compile(r"[^。！？…\n]*[。！？…]+|[^。！？…\n]+$")
+
+
+def _clip_recap(text, per=150):
+    """把一段旁白压成「开头几句 + 结尾一句」，只在句末断开。"""
+    s = " ".join((text or "").split())
+    if len(s) <= per:
+        return s
+    parts = [p for p in _SENT_RE.findall(s) if p.strip()]
+    if len(parts) < 2:
+        return s[:per]
+    head, i = "", 0
+    while i < len(parts) and len(head) < per * 0.6:
+        head += parts[i]
+        i += 1
+    tail, j = "", len(parts)
+    while j > i and len(tail) < per * 0.3:
+        j -= 1
+        tail = parts[j] + tail
+    if j <= i:
+        return head
+    return head.rstrip() + "……" + tail.lstrip()
+
+
 class Scribe:
     def __init__(self, loc, roster, window=2, emit_every=1, min_rounds=1, salience=0.0):
         self.loc, self.roster = loc, roster
         self.window, self.emit_every, self.min_rounds = window, emit_every, min_rounds
         self.salience = salience
         self.cfg = None           # 由 main 注入；改配置后无需重启即可生效
+
+        # 最近几段旁白的原文：只给模型"接上前文"用（见 recap_text），不进事实卡
+        self.recent_out = deque(maxlen=4)
 
         self.raid = None
         self.mode = "idle"        # idle / explore / combat
@@ -1493,6 +1580,29 @@ class Scribe:
         self.pending_changes = []
         return ch
 
+    def recap_text(self, n=None, per=150):
+        """最近几段旁白的「精华」，只给模型接前文用。
+
+        每段取**开头两句 + 结尾一句**（按句切，不切在半句上），总量约 per 字：
+        既记得刚写到哪儿，又不会把上下文撑爆（三段全文就是 1000+ 字）。
+        `n` 默认跟设置页的「回看几回合」走。
+        """
+        cfg = self.cfg or {}
+        if not cfg.get("recap_on", True):
+            return ""
+        if n is None:
+            n = cfg.get("window", self.window)
+        try:
+            n = max(0, min(3, int(n)))
+        except Exception:
+            n = 2
+        out = []
+        for t in (list(self.recent_out)[-n:] if n else []):
+            s = _clip_recap(t, per)
+            if s:
+                out.append("· " + s)
+        return "\n".join(out)
+
     def party_bible_text(self, wb):
         """玩家世界观里和这一队相关的段落。没命中就退回全文。"""
         cfg = self.cfg or {}
@@ -2109,8 +2219,9 @@ class Scribe:
 
     def building_name(self, bid):
         bid = self._clean_id(bid)
-        return (self.loc.pick("str_controls_town_%s_context" % bid)
-                or self.loc.pick("town_activity_name_%s" % bid) or bid)
+        return (self.loc.rev_lookup(bid, "str_controls_town_", "_context")
+                or self.loc.rev_lookup(bid, "town_activity_name_")
+                or _txt(bid))
 
     def town_log_items(self):
         d = {}
@@ -2209,7 +2320,7 @@ class Scribe:
                     items.append("%s：%s 治好了%s「%s」"
                                  % (bld, hero, kind, self.loc.quirk(qid)))
                 else:
-                    room = self.loc.pick("town_activity_name_" + act) if act else ""
+                    room = self.loc.rev_lookup(act, "town_activity_name_") if act else ""
                     items.append("%s：%s 在%s待了一周"
                                  % (bld, hero, room or "那里"))
             elif r == -37270005:                      # 建筑升级
@@ -2220,7 +2331,7 @@ class Scribe:
                     items.append("%s 深处又通了一段（等级 %s）" % (dn, v.get("level")))
             elif r == 844919810:                      # 城镇事件（结算里也会有，这里再保一份）
                 eid = self._clean_id(v.get("town_event_result_id"))
-                title = self.loc.pick("town_event_title_" + str(eid)) if eid else ""
+                title = self.loc.town_event_title(eid) if eid else ""
                 if title:
                     items.append("镇上传开一件事：%s" % title)
         # 去重保序
@@ -2383,12 +2494,12 @@ class Scribe:
         try:
             d = self.town_event_fn() or {}
             eid = ((d.get("base_root") or {}).get("current_result_event_id") or "")
-            eid = eid[3:] if eid.startswith("###") else eid
-            if not eid:
+            eid = eid[3:] if isinstance(eid, str) and eid.startswith("###") else eid
+            if eid in (None, ""):
                 return {}
-            return {"id": eid,
-                    "title": self.loc.pick("town_event_title_" + eid) or "",
-                    "desc": self.loc.pick("town_event_description_" + eid) or ""}
+            return {"id": _txt(eid),
+                    "title": self.loc.town_event_title(eid) or "",
+                    "desc": self.loc.town_event_desc(eid) or ""}
         except Exception:
             return {}
 
@@ -3304,7 +3415,7 @@ def _fill_template(tpl, values):
     return out
 
 
-def build_prompt(sc, loc, cfg, pack="", bible=None, changes=()):
+def build_prompt(sc, loc, cfg, pack="", bible=None, changes=(), recap=""):
     """system 只放"规则"（文风、世界观）；队伍状态与事实放 user。
 
     这样分工的理由：system 是给模型看的规矩，越稳定越好；队伍里谁戴着什么、
@@ -3323,6 +3434,13 @@ def build_prompt(sc, loc, cfg, pack="", bible=None, changes=()):
         sys_p += "\n\n【世界设定（玩家提供，优先级最高）】\n" + wb
 
     user = "刚刚发生（唯一事实来源）：\n" + scene_to_facts(sc, loc, lean=bool(pack))
+
+    # 前情：模型自己前几段写出来的原文（压缩过）。位置放在事实卡之后、
+    # 队伍档案之前——它是"接着刚才那段往下写"的锚，不是新的事实。
+    if recap:
+        user += ("\n\n【前情（你自己前几段写的旁白，只用来接上，不要复述）】\n"
+                 + recap
+                 + "\n（接着往下写：不要重复前情里的句子和情节）")
 
     blocks = {}
     if pack and cfg.get("knowledge_on", True):
@@ -3953,15 +4071,17 @@ def main():
             pack = scribe.party_pack_text(sc.get("kind", ""))
             changes = [] if sc.get("kind") == "town" else scribe.take_changes()
             bible = scribe.party_bible_text((cfg.get("world_bible") or "").strip())
+            recap = scribe.recap_text()
             if args.dry:
                 sp, up = build_prompt(sc, loc, cfg, pack=pack, bible=bible,
-                                      changes=changes)
+                                      changes=changes, recap=recap)
                 print("  [prompt]\n" + "\n".join("    " + x for x in up.splitlines()))
             elif args.llm and cfg.get("api_key"):
                 sp, up = build_prompt(sc, loc, cfg, pack=pack, bible=bible,
-                                      changes=changes)
+                                      changes=changes, recap=recap)
                 try:
                     text = call_llm(sp, up, cfg)
+                    scribe.recent_out.append(text)     # 下一拍的前情
                     sink.push_live(text)
                     sink.push_debug(sc, sp, up, text, cfg)
                     print("  → " + text.replace("\n", " ")[:180])
