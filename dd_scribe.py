@@ -837,6 +837,11 @@ class Scribe:
         # 最近几段旁白的原文：只给模型"接上前文"用（见 recap_text），不进事实卡
         self.recent_out = deque(maxlen=4)
 
+        # 玩家在「世界知识」里为敌人写的正文（knowledge_overrides.json 的
+        # monsters:* 条目），按 id 与「同族」两套索引；有就顶掉自动技能行
+        self.mob_doc = {}
+        self.mob_doc_stem = {}
+
         self.raid = None
         self.mode = "idle"        # idle / explore / combat
         self.area = None
@@ -1627,6 +1632,22 @@ class Scribe:
     def emit(self, scene):
         self.scene_queue.append(self._decorate(scene))
 
+    def enemy_docs(self, classes):
+        """这一战的敌人里，玩家在「世界知识」写过正文的那些：{id: 正文}。
+
+        先按 id 精确匹配（`monsters:yama_first_A`）；对不上再按**同族**匹配
+        （去掉末尾 `_A/_B/_C` 这类变体后缀）。刻意不按显示名兜底：
+        阎罗王有好几个形态，按名字会让 B 形态套用 A 的设定。
+        """
+        out = {}
+        for cid in (classes or ()):
+            doc = self.mob_doc.get(cid)
+            if not doc:
+                doc = self.mob_doc_stem.get(re.sub(r"_[A-Za-z]$", "", str(cid)))
+            if doc:
+                out[cid] = doc
+        return out
+
     def close_round(self, force=False):
         """收一拍。force=True 是"这场战斗结束了"，不受回合数与显著性约束。
 
@@ -1686,6 +1707,9 @@ class Scribe:
             "enemies": self.living_enemies(),
             "enemy_ids": sorted(b.get("enemy_classes") or ()),
             "enemy_kb": show_kb,
+            # 玩家手写的敌人设定：按 id 取，取不到再按显示名取
+            "enemy_docs": (self.enemy_docs(b.get("enemy_classes"))
+                           if show_kb else {}),
             "corpses": self.corpse_note(),
             "party": self.party_names(),
             "actions": [a for rr in window for a in rr["actions"]],
@@ -3111,15 +3135,23 @@ def scene_to_facts(sc, loc, lean=False):
             lines.append("（这一回合的对手就是这些：不要加名单外的，"
                          "也不要把没出手的写成出手）")
         if sc.get("enemy_kb") and sc.get("enemy_ids"):
+            docs = sc.get("enemy_docs") or {}
             tips = []
             for cid in sc["enemy_ids"][:6]:
                 nm = safe_name(loc.monster(cid))
+                body = (docs.get(cid) or "").strip()
+                if body:
+                    # 玩家在「世界知识」里写的原文，一字不动地顶掉自动技能表
+                    tips.append("%s：%s" % (nm, "；".join(
+                        x.strip() for x in body.splitlines() if x.strip())))
+                    continue
                 sk = loc.monster_skills(cid) or loc.monster_skills_by_name(nm)
                 if sk:
                     tips.append("%s（%s）" % (nm, "、".join(sk[:4])))
             if tips:
-                lines.append("这些对手的手段（仅仅是它们会什么，不代表这一回合用了）："
-                             + "；".join(tips))
+                lines.append("敌人技能信息：" + "；".join(tips))
+                lines.append("（上面只是它们会什么；这一回合谁出了手，"
+                             "以「敌方出手」为准）")
 
         # 存档里每个单位记着"最后一次伤害来源"，据此把这一下落到具体目标上。
         # 只有命中次数 > 0 才写，免得把上一拍残留的来源写成本拍的战果。
@@ -4202,6 +4234,27 @@ def main():
     scribe.seed_fn = lambda: scribe.seed_party(
         args.save_dir, args.jar, args.names, os.path.join(DATA, "probe"))
     scribe.state_path = os.path.join(args.out, "raid_state.json")
+
+    # 玩家手写的敌人设定：只认「世界知识」里被编辑过的条目（覆盖层
+    # monsters:<id>），没写过的照旧用自动技能表。写了就以玩家的正文为准。
+    try:
+        import knowledge as KB
+        _ov = KB.load_overrides(args.pack) or {}
+        for _k, _v in _ov.items():
+            _k = str(_k)
+            if not _k.startswith("monsters:") or not isinstance(_v, dict):
+                continue
+            _body = (_v.get("body") or "").strip()
+            if not _body:
+                continue
+            _mid = _k[len("monsters:"):]
+            scribe.mob_doc[_mid] = _body
+            scribe.mob_doc_stem[re.sub(r"_[A-Za-z]$", "", _mid)] = _body
+        if scribe.mob_doc:
+            print("[敌人] 世界知识 %d 条（玩家手写，会顶掉自动技能表）"
+                  % len(scribe.mob_doc))
+    except Exception:
+        traceback.print_exc()
 
     # 疾病说明走世界知识：knowledge/diseases.md 叠上 knowledge_overrides.json。
     # 以前这里读的是 diseases.json（自动生成的那份），玩家在「世界知识」里改过的
