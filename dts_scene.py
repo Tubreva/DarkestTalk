@@ -18,6 +18,32 @@ from datetime import datetime
 import loc2
 
 from dts_core import *      # noqa: F401,F403
+# 拆分时漏了这两个：Campaign 在 dts_data，队伍档案/阵亡合并/副本状态在 dts_facts。
+# 少了它们，close_round / close_area / party_pack_text 全是 NameError，
+# 而 NameError 被 feed 的 try 吞掉，只打 traceback —— 表现是「程序在跑但不出卡」。
+from dts_data import *      # noqa: F401,F403
+from dts_facts import *     # noqa: F401,F403
+from dts_facts import _slain_merge   # noqa: F401  下划线名不进星号导入，必须显式
+
+def _outcome_of(entry="", deaths=(), party_size=0, success=None, retreated=False):
+    """结算结局枚举（文案-01）：判据集中在这里，调用点不许各自猜。
+
+    completed     quest_end_completed，或存档/战役记录确认 success=True
+    retreated     撤退成功的 entry（信号未确认前不会触发，见 TRIAGE 文案-01 回执）
+    not_completed quest_end_not_completed / 确认 success=False（措辞沿用旧文案）
+    wiped         阵亡名单覆盖全队——用人数判，回城后死者 hp 会被写成 1.0，
+                  别看血量（dts_data.py 有记录）
+    unknown       都判不出来 → 保持「任务结束」兜底，不猜
+    """
+    if retreated:
+        return "retreated"
+    if party_size and len(deaths) >= party_size:
+        return "wiped"
+    if entry == "quest_end_completed" or success is True:
+        return "completed"
+    if entry == "quest_end_not_completed" or success is False:
+        return "not_completed"
+    return "unknown"
 
 class Scribe:
     def __init__(self, loc, roster, window=2, emit_every=1, min_rounds=1, salience=0.0):
@@ -659,14 +685,29 @@ class Scribe:
         return out
 
     # ---------------- 本次出击的队伍档案
+    @staticmethod
+    def _probe_inraid(work):
+        """probe/game.json 的 inraid（镇上 false，副本 true）。
+
+        它是启动时解码的快照，运行中会偏旧，只作辅助判据；
+        主判据是 persist.raid.json 新鲜度。读不了就 False，不影响主流程。
+        """
+        try:
+            d = json.load(open(os.path.join(work or "", "game.json"), encoding="utf-8"))
+            return bool((d.get("base_root") or {}).get("inraid"))
+        except Exception:
+            return False
+
     def seed_party(self, save_dir, jar, names, work):
         """工具在一趟副本中途启动时，日志里没有 quest_start，队伍会是空的。
 
-        结果就是 prompt 里一个人名都没有——只有位置和事件。这里按可靠度补：
-          1. persist.raid.json 的 party.heroes（这一趟的 guid，最准）
-          2. 名册里 roster.status = 1 的人（1 = 正在出击）
-          3. 刚进副本那一刻，还可用 last_party（你这次选的队伍）
-          4. 战役日志里"正在打"的那趟任务的队员
+        结果就是 prompt 里一个人名都没有——只有位置和事件。**按场景选来源**，
+        不再按兜底优先级撞（阵营-01：镇上启动时 status==1 只剩 1 个人，
+        而最可靠的 last_party 被 _quest_start_ts 挡住永远轮不到）：
+          在副本里（persist.raid.json 新鲜，或 game.json 的 inraid=true）→ raid 的 party
+          在镇上                                → last_party（上一趟归来的队伍）
+          都没有                                → status==1 兜底，日志标注
+          最后才是战役日志里"正在打"的那趟任务的队员
         职业一律以名册（roster）为准，因为任务记录里的 class 可能是哈希。
         """
         if self.heroes_in_raid:
@@ -680,40 +721,47 @@ class Scribe:
             except Exception:
                 pass
         guids = []
+        raid_fresh = False
         try:
             src = os.path.join(save_dir, "persist.raid.json")
             # 太久没动过的 raid 存档是上一趟留下的，别拿来当"当前队伍"
-            fresh = os.path.exists(src) and (time.time() - os.path.getmtime(src) < 12 * 3600)
+            raid_fresh = os.path.exists(src) and (time.time() - os.path.getmtime(src) < 12 * 3600)
             # 刚进副本那一刻调用时，还要求它确实是这次写的：
             # 上一趟的 raid.json 可能才过了几分钟，光看 12 小时窗口分不出来
             qs = getattr(self, "_quest_start_ts", 0)
             if qs:
                 try:
-                    fresh = fresh and os.path.getmtime(src) >= qs - 600
+                    raid_fresh = raid_fresh and os.path.getmtime(src) >= qs - 600
                 except OSError:
-                    fresh = False
-            if fresh:
-                d = decode_save(jar, src, os.path.join(work, "raid_seed.json"), names) or {}
+                    raid_fresh = False
+        except Exception:
+            raid_fresh = False
+        if raid_fresh:
+            try:
+                d = decode_save(jar, os.path.join(save_dir, "persist.raid.json"),
+                                os.path.join(work, "raid_seed.json"), names) or {}
                 guids = ((d.get("base_root") or {}).get("party") or {}).get("heroes") or []
                 if guids:
                     self.seed_source = "persist.raid.json"
-        except Exception:
-            guids = []
-        # 名册里有 status=1 的人：游戏自己标的"正在出击"
-        if not guids:
-            guids = [g for g, h in (self.roster.heroes or {}).items()
-                     if h.get("status") == 1 and not h.get("dead")]
-            if guids:
-                self.seed_source = "名册 roster.status=1"
-        # 刚进副本那一刻，last_party 就是你这次选的队伍；在镇上启动时它是上一趟的，
-        # 所以只在有 _quest_start_ts（＝刚出发）时才用
-        if not guids and getattr(self, "_quest_start_ts", 0):
+            except Exception:
+                guids = []
+        inraid = raid_fresh or self._probe_inraid(work)
+        # 在镇上：last_party 就是上一趟归来的队伍。以前只在"刚出发那一刻"
+        # 才敢用它（_quest_start_ts 非 0），镇上启动永远轮不到——
+        # 队伍就缩成了 status==1 残留的那一个人（TRIAGE 阵营-01）。
+        if not guids and not inraid:
             cand = [str(g) for g in (getattr(self.roster, "last_party", []) or [])]
             guids = [g for g in cand
                      if (self.roster.heroes.get(g) or {}).get("class")
                      and not (self.roster.heroes.get(g) or {}).get("dead")]
             if guids:
-                self.seed_source = "名册 last_party"
+                self.seed_source = "last_party"
+        # 都没有才退回 status==1：游戏标的"正在出击"，但实测回城后也会残留
+        if not guids:
+            guids = [g for g, h in (self.roster.heroes or {}).items()
+                     if h.get("status") == 1 and not h.get("dead")]
+            if guids:
+                self.seed_source = "status==1（兜底）"
         if not guids and getattr(self, "campaign", None) is not None:
             # 只认"正在打的那趟"（start=True）。以前这里还退到 latest_quest()
             # （最后一条**已打完**的记录），中途启动时补进来的正是上一趟的人，
@@ -726,6 +774,16 @@ class Scribe:
                 self.seed_party_by_names(names)
                 if self.heroes_in_raid:
                     self.seed_source = "战役记录（正在打的那趟）"
+        # 矛盾告警（不是修复，是留证据，TRIAGE 阵营-01）：
+        # status==1 的人数与 last_party 人数对不上，说明至少有一个来源不可信。
+        s1_n = len([h for h in (self.roster.heroes or {}).values()
+                    if h.get("status") == 1 and not h.get("dead")])
+        lp_n = len([g for g in (getattr(self.roster, "last_party") or [])
+                    if (self.roster.heroes.get(g) or {}).get("class")
+                    and not (self.roster.heroes.get(g) or {}).get("dead")])
+        if s1_n != lp_n:
+            print("[队伍] status=1 命中 %d 人，last_party %d 人，已按 %s 取"
+                  % (s1_n, lp_n, self.seed_source or "（两个来源都没取到）"))
         for g in guids[:4]:               # 一队最多四人
             info = (self.roster.heroes or {}).get(str(g))
             if info and info.get("class") and not info.get("dead"):
@@ -1198,6 +1256,7 @@ class Scribe:
                 self.mode = "combat"
                 self.close_area()
                 self.event_count += 1
+                self.loc.forget_unnamed()   # 新的一场：未具名敌人重新数
                 self.battle = {"id": self.event_count, "round_no": 0,
                                "rounds": deque(maxlen=64), "enemies": set(),
                                "fallback_enemies": set(), "enemy_classes": set(),
@@ -1365,7 +1424,7 @@ class Scribe:
             q = self._quest_from_audio(audio)
             ok = entry == "quest_end_completed" or bool(q.get("success"))
             self._apply_quest(q.get("dungeon_id", ""), q.get("quest_id", ""), ok)
-            sc_set = self._settlement(ts, success=ok)
+            sc_set = self._settlement(ts, success=ok, entry=entry)
             sc_set["camp_inline"] = self._camp_inline
             self._camp_inline = None
             self.emit(sc_set)
@@ -1567,7 +1626,8 @@ class Scribe:
         self._revived = []
         return out
 
-    def _settlement(self, ts, success=None, reason="quest_end"):
+    def _settlement(self, ts, success=None, reason="quest_end", entry="",
+                    retreated=False):
         self.reconcile_dead(notify=True)   # 死了又复活的，不算"没回来"
         raid = self.ensure_raid(ts)
         base = raid.get("baseline", {})
@@ -1671,20 +1731,31 @@ class Scribe:
                                 "names": party_all, "deaths": list(deaths),
                                 "success": bool(success)}
 
-        # 任务结果：把"有没有人没回来"直接写进这一句，不留空让模型自己编
-        if reason == "return" and not known:
-            result = ("任务结束，无人阵亡" if not deaths
-                      else "任务结束，%s 阵亡" % "、".join(deaths))
-        elif success:
+        # 任务结果：结局用显式枚举判（_outcome_of），不再把"不知道"当成"完成"。
+        # 队伍人数优先用出发时登记的 party_guids（不会因有人死而被摘除）。
+        party_size = len(party) if party else len(party_all)
+        outcome = _outcome_of(entry=entry, deaths=deaths, party_size=party_size,
+                              success=(success if known else None),
+                              retreated=retreated)
+        if outcome == "retreated":
+            result = ("已撤回，无人阵亡" if not deaths
+                      else "已撤回，%s 阵亡" % "、".join(deaths))
+        elif outcome == "wiped":
+            result = "全队无人生还"
+        elif outcome == "completed":
             result = ("任务完成，无人阵亡" if not deaths
                       else "任务完成，%s 阵亡" % "、".join(deaths))
-        else:
+        elif outcome == "not_completed":
             result = ("任务未完成，无人阵亡" if not deaths
                       else "任务未完成，%s 阵亡" % "、".join(deaths))
+        else:
+            result = ("任务结束，无人阵亡" if not deaths
+                      else "任务结束，%s 阵亡" % "、".join(deaths))
         return {"kind": "settlement", "t": ts, "party": self.party_context(),
                 "camp_inline": getattr(self, "_camp_inline", None),
                 "party_names": (party_names_now or (meta.get("party") or [])),
                 "quest": meta, "success": bool(success), "result": result,
+                "outcome": outcome,
                 "quirks_gained": cap(gained, 8), "diseases": cap(diseases, 5),
                 "quirks_lost": cap(lost, 5),
                 "deaths": deaths[:6],

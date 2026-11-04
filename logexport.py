@@ -6,6 +6,7 @@
     logs_export/20261026_0038_v0.1/
         dd_scribe.log        本次运行日志
         overlay.log          覆盖窗日志
+        app.log              游戏自己的日志（每次启动会被覆写，导出时顺手带走）
         llm_calls.jsonl      最近若干次「发给模型的完整内容 + 模型返回」
         env.txt              版本 / Python / Java / 屏幕 / 各目录（脱敏）
         config.json          配置快照（api_key 已打码）
@@ -165,7 +166,7 @@ def _cfg_block(root):
     ]
 
 
-def _env_text(root, extra=()):
+def _env_text(root, extra=(), app_log_note=""):
     lines = [
         "==== 版本 ====",
         "%s %s（build %s）" % ("DarkestTalk", VERSION, BUILD),
@@ -186,6 +187,8 @@ def _env_text(root, extra=()):
     lines += [""] + _cfg_block(root)
     lines += ["", "==== 覆盖窗 ===="]
     lines += _overlay_block(root)
+    if app_log_note:
+        lines += ["", "==== 游戏日志 ====", app_log_note]
     return _drive_mask(_mask("\n".join(lines))) + "\n"
 
 
@@ -232,6 +235,28 @@ def _copy_text(src, dst, extra=()):
         return False
 
 
+def _copy_app_log(game_dir, dst_dir, extra=()):
+    """把游戏根目录的 app.log 带走；没有就跳过（有的玩家没开过游戏日志）。
+
+    app.log 每次启动游戏会被覆写，事后想看上一次必然拿不到，
+    所以必须在导出时顺手拷。返回 (给 env.txt 的一行说明, 是否被截尾)。
+    """
+    src = os.path.join(game_dir or "", "app.log")
+    if not game_dir or not os.path.exists(src):
+        return "app.log：没找到（游戏目录未识别，或没开过游戏日志）", False
+    try:
+        size = os.path.getsize(src)
+    except Exception:
+        return "app.log：在，但读不到大小（被游戏占用？）", False
+    if not _copy_text(src, os.path.join(dst_dir, "app.log"), extra):
+        return "app.log：在（%d KB），但复制失败" % (size // 1024), False
+    truncated = size > MAX_LOG_BYTES
+    keep = min(size, MAX_LOG_BYTES)
+    return "app.log：原 %d KB，已拷 %d KB%s" % (
+        size // 1024, keep // 1024, "（尾部，只保留末尾 4MB）" if truncated else ""
+    ), truncated
+
+
 def _export_calls(root, dst, extra=()):
     """最近若干次完整调用（system / user / output）。"""
     src = os.path.join(root, "out", "debug.jsonl")
@@ -266,6 +291,8 @@ README_TEXT = """这份文件夹是 DarkestTalk 的诊断包。
 包含：
   dd_scribe.log     主程序日志（含事实卡、LLM 调用结果、异常栈）
   overlay.log       覆盖窗日志
+  app.log           游戏自己的日志（站位、撤退、波次等原始记录；
+                    游戏每次启动都会覆写它，所以是导出时顺手拷的）
   llm_calls.jsonl   最近若干次完整请求：system(系统提示词) / user(事实清单) / output(模型返回)
   env.txt           版本、Python/Java、屏幕与缩放、游戏/存档目录（已脱敏）、配置摘要
   config.json       配置快照（api_key 已打码）
@@ -292,9 +319,11 @@ def export(root, where=None, open_after=False):
     os.makedirs(out, exist_ok=True)
 
     extra = ()
+    game_dir = ""
     try:
         import paths as P
         r = P.resolve()
+        game_dir = r.get("game") or ""
         extra = tuple(x for x in (r.get("game"), r.get("save"),
                                   r.get("workshop"), r.get("mods")) if x)
     except Exception:
@@ -308,10 +337,15 @@ def export(root, where=None, open_after=False):
         if os.path.exists(src) and _copy_text(src, os.path.join(out, name_out), extra):
             copied.append(name_out)
 
+    app_note, app_truncated = _copy_app_log(game_dir, out, extra)
+    if "app.log：没找到" not in app_note and "复制失败" not in app_note \
+            and "读不到大小" not in app_note:
+        copied.append("app.log")
+
     calls = _export_calls(root, os.path.join(out, "llm_calls.jsonl"), extra)
 
     with open(os.path.join(out, "env.txt"), "w", encoding="utf-8") as f:
-        f.write(_env_text(root, extra))
+        f.write(_env_text(root, extra, app_note))
 
     cfg_src = os.path.join(root, "config.json")
     if os.path.exists(cfg_src):
@@ -327,8 +361,11 @@ def export(root, where=None, open_after=False):
         except Exception:
             pass
 
+    readme = README_TEXT
+    if app_truncated:
+        readme += "  * app.log 比较大，这份包里只保留末尾 4MB。\n"
     with open(os.path.join(out, "README.txt"), "w", encoding="utf-8") as f:
-        f.write(README_TEXT)
+        f.write(readme)
 
     info = {"dir": out, "calls": calls, "files": copied}
     try:

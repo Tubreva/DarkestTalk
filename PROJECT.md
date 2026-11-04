@@ -92,11 +92,24 @@ persist.*.json ──解码─┴→ 场景 scene → 事实卡 facts → prompt
 
 发行副本：`E:\Steam\steamapps\common\DarkestTalk-0.3.5`（改完源码要 cp 过去）。
 
-## 当前状态（2026-11-04）
+## 当前状态（2026-11-05）
 
 - 版本 **0.3.5 beta**（build 2026-10-29），未发 0.4
 - 映射库 schema **8**（含 loc2.json）
 - 最近做完：
+  - **队伍来源按场景选（阵营-01）**：`seed_party` 在副本用 raid party、
+    在镇上用 last_party，status==1 只是最后兜底；加了 status=1/last_party
+    人数矛盾告警。镇上实测 4 人齐；副本内待玩家实测
+  - **结算结局显式枚举（文案-01）**：`_outcome_of()` 集中判定 completed /
+    retreated / wiped / not_completed / unknown；全灭写「全队无人生还」，
+    未知不再当成功。撤退信号（`battle_retreat`，出自游戏 narration.json）
+    本机未实测，入口留好未接线
+  - **卡里不再出现裸敌人 id（本地-01）**：`Loc.monster()` 出口只放中文名，
+    查不到退化为「那个敌人 / 未具名的敌人之一」（按本场种类数）；
+    原始 id 只进日志。实战卡待玩家打一场后核 facts_v2.md
+  - **诊断包带上 app.log（缺失-04）**：`logexport.py` 新增 `_copy_app_log()`，
+    导出时从游戏目录顺手拷 app.log（4MB 截尾 + 脱敏，没有就跳过）；
+    env.txt 有大小说明，README 补说明。实测通过，`缺失-03` 解除阻塞。
   - **诊断包导出修好**：`ov_pages` 传 `HERE` 而不是 `DATA`，导出的包永远是空壳
     （calls=0、没有 config/映射库）。实测 `calls: 40`、三个日志齐全。
     包仍在程序目录 `logs_export/`，源文件从数据目录读。
@@ -113,6 +126,9 @@ persist.*.json ──解码─┴→ 场景 scene → 事实卡 facts → prompt
 ## 已知问题
 
 - 103 个敌人名仍是裸 id（那几个 mod 没提供译名，不是解析问题）
+  → **11-05 起卡里不再出现裸 id**：`Loc.monster()` 出口只放中文名，
+  其余退化到「那个敌人 / 未具名的敌人之一」（本地-01 已修）；
+  名册英雄、技能名、怪癖名的同类问题仍是待修批次
 - 提示词「术语保真」A/B：只有 30 条样本（16:32–18:14），**recap 之后的零数据**，
   等实测（见 BACKLOG P0）
 - `--status` 里队伍只有 1 人（roster.status=1），而最后一张城镇卡写 4 人回镇，

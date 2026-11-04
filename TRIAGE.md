@@ -121,10 +121,10 @@
 
 | 编号 | 短标题 | 状态 | 改哪里 | 派工单 |
 |---|---|---|---|---|
-| `缺失-04` | 诊断包不含 `app.log` | 待派工 | `logexport.py` | `triage/缺失-04.md` |
-| `本地-01` | 139 个敌人名是裸 id（原记 103） | 待派工 | `dts_loc.py` | `triage/本地-01.md` |
-| `文案-01` | 撤退与全灭不区分 | 待派工 | `dts_scene.py` | `triage/文案-01.md` |
-| `阵营-01` | 队伍只剩 1 人（status 卡在 1） | 待派工 | `dts_scene.py::seed_party` | `triage/阵营-01.md` |
+| `缺失-04` | 诊断包不含 `app.log` | 已修（11-05） | `logexport.py` | `triage/缺失-04.md` |
+| `本地-01` | 139 个敌人名是裸 id（原记 103） | 已修（11-05） | `dts_loc.py` | `triage/本地-01.md` |
+| `文案-01` | 撤退与全灭不区分 | 已修（11-05，撤退信号待确认） | `dts_scene.py` | `triage/文案-01.md` |
+| `阵营-01` | 队伍只剩 1 人（status 卡在 1） | 已修（11-05，副本内待实测） | `dts_scene.py::seed_party` | `triage/阵营-01.md` |
 | `缺失-03` | 敌人技能行时有时无 | 待证据 | `dts_scene.py` / `dts_facts.py` | `triage/缺失-03.md` |
 
 **建议顺序**：`缺失-04` → `本地-01` → `文案-01` → `阵营-01` → `缺失-03`。
@@ -149,7 +149,28 @@
   被 `_quest_start_ts` 挡住（镇上启动时它是 0），永远走不到
 - 改哪里：`dts_scene.py::seed_party`（第 662-716 行）
 - 派工单：`triage/阵营-01.md`
-- 状态：待派工
+- 状态：已修（2026-11-05）· 副本内场景待实测
+
+**回执（2026-11-05 01:05）**：
+
+- `seed_party` 改成**按场景选来源**：persist.raid.json 新鲜（原判据不变）或
+  `probe/game.json` 的 `inraid=true` → raid party；在镇上 → **last_party**；
+  都没有才退 `status==1`，来源标注 `status==1（兜底）`。
+  新增 `Scribe._probe_inraid()` 读 game.json（启动时的快照，会偏旧，只作辅助判据）
+- 矛盾告警已加：`[队伍] status=1 命中 N 人，last_party M 人，已按 <来源> 取`
+- **镇上实测通过**（01:03）：`队伍 4 人（来源：last_party）`，四人和
+  last_party_guids=[330,273,235,197] 一致（和泉月/祗条深月/云韵/星野梦美）；
+  告警行照触发（status=1 命中 1 人 vs last_party 4 人）；名册 64 人、阵亡 6 人不变
+- 不会污染下一趟：`quest_start`（`_begin_run`）清空 `heroes_in_raid`，
+  第一场战斗的 `_finish_party_sync` 又会用 RERANK 的实际出场整体替换
+- **副本内场景未实测**（要等玩家进副本）：`队伍 N 人（来源：persist.raid.json）`。
+  已知边界：若 raid.json 过期且 probe/game.json 偏旧（镇上启动后进副本的瞬间），
+  会短暂用 last_party 顶着，第一场战斗自动纠正
+- 附带（status==2 是什么）：**未确认**。静态探测：7 个 status==2 的人与 50 个
+  status==0 的**键集合完全相同**，`roster.building_name` 都是空串——现存的
+  status=2 身上没有任何可辨认痕迹，得按派工单说的实测（送人去 Abbey/Tavern
+  存档再解码）才能定论
+- 交分诊：无新问题
 
 ### 本地-01 · 139 个敌人名是裸 id
 
@@ -162,7 +183,32 @@
 - 结论：修法是"不再把裸 id 喂给模型"，不是"补回译名"
 - 改哪里：`dts_loc.py::Loc.monster()`（第 179 行）+ 语言包
 - 派工单：`triage/本地-01.md`
-- 状态：待派工
+- 状态：已修（2026-11-05）
+
+**回执（2026-11-05 00:40）**：
+
+- `dts_core.py` 加占位名常量（`UNNAMED_ENEMY`=未具名敌人 / `_ONE`=那个敌人 /
+  `_MANY`=未具名的敌人之一）+ `has_cjk()`；`dts_loc.py::monster()` 出口只放行
+  **含汉字**的结果——裸 id 和英文原名都退化到占位名，一个判定同时覆盖
+  派工单的"id 形状"检查和情况表三条（mod 没写名 / 只有英文 / 整个没汉化）
+- 「一种 / 多种」：`Loc` 记本场的未具名 id 集合，只有一种 → 「那个敌人」，
+  两种以上 → 「未具名的敌人之一」；`dts_scene.py` 新一场战斗（`bs_start_round`
+  进入 combat）时调 `forget_unnamed()` 复位。不编号
+- 原始 id 进 `dd_scribe.log`（`[本地化] 敌人 X 没有中文名，卡里用「…」`，
+  每种敌人每场只打一次）；卡与 debug.jsonl 只见占位名
+- 函数级实测：`ll_hangman_A`→「强盗绞刑手」不变；`ll_bitch_trainer_1`→「那个敌人」；
+  加上 `zwfzZ_summon_A` 后两者都变「未具名的敌人之一」；复位后回到「那个敌人」；
+  敌人行非空、无 None
+- 派工单验收第 5 条（临时改 `monsters.json` 造裸 id）未照做：`monster()` 根本不读
+  `monsters.json` 的 `name` 字段，改库测不到这条路径；改用等价的
+  "无本地化条目的 id"直测（也避免了手改映射库）
+- 五步：编译过；`dts_core/dts_loc/dts_scene` 已同步发行副本（md5 一致）；
+  00:38:30 重启；`--status` 敌人 27 条、名册 64 人不变；无新 Traceback
+  （launcher.log 那 2 条是 22:53 / 00:13 的旧账）
+- **未实测实战卡**：占位名要等玩家打一场才会出现在 `facts_v2.md`，
+  打完后核 `ll_bitch_trainer` / `zwfzZ_summon` / `skeleton_captain` 是否为 0 次
+- 交分诊：`monsters.json` 里 `name==id` 的 139 条也会让 `monster_skills_by_name`
+  按名字找招式失效（索引键是 name）；敌人**技能名**裸 id 属"别的批"，此处未动
 
 ### 文案-01 · 撤退与全灭不区分
 
@@ -173,7 +219,33 @@
 - 词表缺信号：`NARR_CN` 有 `battle_retreat_fail`，**没有撤退成功**
 - 改哪里：`dts_scene.py`（结算判据改成显式枚举）+ `dts_core.py`（词表）
 - 派工单：`triage/文案-01.md`
-- 状态：待派工
+- 状态：已修（2026-11-05）· 撤退信号本机未实测
+
+**回执（2026-11-05 00:52）**：
+
+- `dts_scene.py` 新增模块级 `_outcome_of(entry, deaths, party_size, success, retreated)`，
+  五种结局判据集中在这一个函数：`completed / retreated / wiped / not_completed / unknown`；
+  `_settlement(..., entry="", retreated=False)` 内部拿算好的 deaths 和队伍人数来调，
+  调用点只传自己知道的东西（`quest_end` 分支传 `entry`，回城兜底什么都不传）
+- 文案：completed=「任务完成…」；wiped=「全队无人生还」（判据 `len(deaths) >= 队伍人数`，
+  队伍人数优先用出发时登记的 `party_guids`，不用血量）；unknown=「任务结束…」兜底不变；
+  not_completed=「任务未完成…」措辞未动；结果字段外新增 `outcome` 键便于排查
+- **修中的核心 bug**：回城兜底原来把"不知道成败"当成功，
+  全灭时（`deaths` 齐了）现在会被 `wiped` 判据接住，不再落成「任务结束，无人阵亡」
+- **撤退信号**：本机 `app.log` / 全部 scribe 日志里 `grep -i retreat` 零样本（当前日志只有
+  主菜单+本趟副本）。但游戏自己的 `audio/narration.json` 里有 **`battle_retreat`**
+  （配套 `retreat_success_01..03`；`battle_retreat_fail` 配 `retreat_fail_0x`）——
+  与已确认可用的 entry 同一张表，不是想象。`retreated` 入口已留好
+  （`_settlement(..., retreated=True)` → 「已撤回，…」），**当前没有任何调用方传它，
+  不会触发**；等玩家撤退一次、在 app.log 里核到实际 entry 名后再接线
+- 临时脚本实测（不入库）：completed=「任务完成，无人阵亡」/ unknown=「任务结束，无人阵亡」/
+  wiped=「全队无人生还」/ retreated=「已撤回，无人阵亡」/ not_completed=「任务未完成，无人阵亡」，
+  五种两两不同，wiped 文案不含「无人阵亡」
+- 五步：编译过；`dts_scene.py` 已同步发行副本（md5 一致）；00:50:07 重启，零 Traceback
+- **未实测真实对局**：完成/撤退各跑一局的验收要等玩家玩；打过之后核
+  facts_v2.md 不再出现「任务结束」+「无人阵亡」用于已知结局
+- 交分诊：`NARR_CN` 没有 `battle_retreat` 的映射——撤退（战斗层）发生时
+  raid events 里会漏出英文原文；接线结算信号时可以一起补（一个键的事，未顺手改）
 
 ### 缺失-03 · 敌人技能行时有时无
 
@@ -194,7 +266,24 @@
   必须导出时顺手带走；`paths.resolve()` 已能拿到游戏目录，`_copy_text()` 已有截尾与脱敏
 - 改哪里：`logexport.py`
 - 派工单：`triage/缺失-04.md`
-- 状态：待派工
+- 状态：已修（2026-11-05）
+
+**回执（2026-11-05 00:35）**：
+
+- `logexport.py` 新增 `_copy_app_log()`：从 `paths.resolve()["game"]` 取 app.log，
+  复用 `_copy_text()`（4MB 截尾 + 脱敏）；文件不存在时跳过不报错
+- `env.txt` 新增「==== 游戏日志 =======」段，写明原始大小 / 已拷大小 / 是否截尾；
+  `README.txt` 补了 app.log 是什么，截尾时末尾追加「只保留末尾 4MB」
+- 实测：`20261105_0025_v0.3.5` 包里 app.log 到位（原 358 KB，已拷 358 KB）；
+  `grep -c "RERANK-POS"` 正常读出 0（当前日志只剩主菜单，与缺失-03 的记录一致）
+- 无 app.log 场景实测：导出成功不崩，env.txt 写「app.log：没找到（…）」。
+  ⚠️ 过程踩坑：用 `DD_GAME` 指向空目录做这次测试时，`datadir._migrate()` 把程序目录
+  下的 `logs_export/`（含 11-04 两个历史包）整体搬进了假数据目录——**已原样搬回**，
+  四个包齐全，真数据目录未受影响。教训：改 `DD_GAME` 会连带搬数据目录，下次
+  这种测试要么先复制一份完整环境，要么只对 `_copy_app_log()` 做函数级单测
+- 五步：编译过；已同步 `DarkestTalk-0.3.5`（md5 一致）；三件套 00:28 重启
+  （schtasks 被安全策略拦，改用 Start-Process 直拉，进程存活）；横幅正常；
+  facts_v2.md 照常滚动。`缺失-03` 解除阻塞，可以开始取证
 
 ## 已归档
 

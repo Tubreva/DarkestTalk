@@ -18,7 +18,7 @@ from datetime import datetime
 import loc2
 
 
-__all__ = ['decode_save', 'first', 'is_corpse', 'safe_name', '_txt', '_nice_id_name', 'clean_markup', 'fix_mojibake', 'load_json_tolerant', '_clip_recap', '_as_float', 'strip_markdown', 'RE_TS', 'RE_STATE', 'RE_ACTOR', 'RE_CRIT', 'RE_NARR', 'RE_RERANK', 'RE_LOOT', 'RE_CHANCE', 'RE_ROLL', 'RE_AREA', 'RE_TILE', 'RE_QUEST_REWARD', 'RE_DEATH', 'RE_TRAIT', 'RE_VO', 'VO_DUNGEONS', 'VO_QUESTS', 'NOISE', 'NARR_CN', 'BAD_NAMES', 'CORPSE_WORDS', 'MARKUP_RE', 'PLACEHOLDER_RE', 'STAT_SUB_CN', 'GOAL_CN']
+__all__ = ['decode_save', 'first', 'is_corpse', 'safe_name', '_txt', '_nice_id_name', 'clean_markup', 'fix_mojibake', 'load_json_tolerant', '_clip_recap', '_as_float', 'strip_markdown', 'RE_TS', 'RE_STATE', 'RE_ACTOR', 'RE_CRIT', 'RE_NARR', 'RE_RERANK', 'RE_LOOT', 'RE_CHANCE', 'RE_ROLL', 'RE_AREA', 'RE_TILE', 'RE_QUEST_REWARD', 'RE_DEATH', 'RE_TRAIT', 'RE_VO', 'VO_DUNGEONS', 'VO_QUESTS', 'NOISE', 'NARR_CN', 'BAD_NAMES', 'CORPSE_WORDS', 'MARKUP_RE', 'PLACEHOLDER_RE', 'STAT_SUB_CN', 'GOAL_CN', 'has_cjk', 'UNNAMED_ENEMY', 'UNNAMED_ENEMY_ONE', 'UNNAMED_ENEMY_MANY']
 
 # ------------------------------------------------------------------ 存档解码
 try:
@@ -105,6 +105,17 @@ def first(v):
 
 BAD_NAMES = {"nullptr", "None", "null", "", "None_", "###"}
 CORPSE_WORDS = ("残骸", "尸骸", "尸体", "骸骨堆")
+
+# mod 没给单位写名字（没汉化 / 只有英文 / 根本没写）时的占位显示名。
+# 不编号（"未具名敌人 1/2"读起来像名字）；裸 id 和英文原名只进日志，不上卡。
+UNNAMED_ENEMY = "未具名敌人"            # 通用兜底
+UNNAMED_ENEMY_ONE = "那个敌人"          # 本场战斗只有一种未具名敌人
+UNNAMED_ENEMY_MANY = "未具名的敌人之一"  # 本场战斗有两种以上
+
+
+def has_cjk(s):
+    """显示名里有没有汉字：没有就说明这不是中文名（是裸 id 或英文原名）。"""
+    return bool(re.search(r"[\u3400-\u9fff]", s or ""))
 
 
 def is_corpse(cls):

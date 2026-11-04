@@ -32,6 +32,8 @@ class Loc:
         self.hz, self.he = {}, {}
         self._cache = {}
         self.observed = set()      # 本局日志里真实出现过的显示名
+        self.unnamed = set()       # 本场战斗里没有中文名的敌人 id（一种 / 多种之分）
+        self._unnamed_logged = set()
         self.trinkets = {}
         self.heroes_kb = {}        # 职业 id → 名称 + 公会/铁匠铺/营地介绍
         self.monsters_kb = {}      # 敌人 id → 名称 + 招式
@@ -176,13 +178,39 @@ class Loc:
                 out.append(nm)
         return out
 
+    def forget_unnamed(self):
+        """新的一场战斗：未具名敌人重新数「一种 / 多种」。"""
+        self.unnamed = set()
+        self._unnamed_logged = set()
+
+    def _unnamed_name(self, cls):
+        """mod 没给这个单位中文名时的占位显示名。
+
+        不编号（"未具名敌人 1/2"读起来像名字）；原始 id 打进日志便于排查，
+        卡和 debug.jsonl 里只出现占位名。
+        """
+        if cls:
+            self.unnamed.add(cls)
+        name = UNNAMED_ENEMY_ONE if len(self.unnamed) <= 1 else UNNAMED_ENEMY_MANY
+        if cls and cls not in self._unnamed_logged:
+            self._unnamed_logged.add(cls)
+            print("[本地化] 敌人 %s 没有中文名，卡里用「%s」" % (cls, name))
+        return name
+
     def monster(self, cls):
-        """怪物类 id → 界面显示名。优先精确匹配，再退到去掉 _A/_B/_C 后缀。"""
+        """怪物类 id → 界面显示名。优先精确匹配，再退到去掉 _A/_B/_C 后缀。
+
+        出口只放行中文名：解析结果是裸 id、或英文原名（mod 没汉化是常态，
+        不是故障），一律退化到占位名，不给模型看代码。
+        """
         for k in (cls, re.sub(r"_[A-Z]$", "", cls)):
             v = self.pick("str_monstername_" + k)
-            if v:
+            if v and has_cjk(v):
                 return v
-        return self.pick("hero_class_name_" + cls) or re.sub(r"_[A-Z]$", "", cls)
+        v = self.pick("hero_class_name_" + cls)
+        if v and has_cjk(v):
+            return v
+        return self._unnamed_name(cls)
 
     def affliction(self, aid):
         return (self.pick("str_affliction_name_" + aid) or aid) if aid else ""
