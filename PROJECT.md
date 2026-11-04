@@ -67,6 +67,16 @@ persist.*.json ──解码─┴→ 场景 scene → 事实卡 facts → prompt
 | `savedec.py` | — | 调 DDSaveEditor.jar 把存档转 JSON |
 | `version.py` | — | 版本号唯一来源 |
 
+**文档**
+
+| 文件 | 管什么 |
+|---|---|
+| `PROJECT.md` | 本页：状态、文件地图、验证清单、交接协议 |
+| `BACKLOG.md` | 已成批、带验收标准的待办（P0/P1/P2） |
+| `TRIAGE.md` | **分诊台**：玩家原样丢观察的收件箱 + 分诊结果（批） |
+| `PROJECT-INSTRUCTIONS.md` | 项目指令的仓库副本（改完要贴进项目设置） |
+| `CHANGELOG.md` | 改动史 |
+
 > 拆分只做过"整块搬运"，没改任何行为。新模块都加了 `from dts_core import *` /
 > `from ov_common import *`，所以别再往模块之间加横向依赖。
 
@@ -141,8 +151,10 @@ darkest-talk-release（发版打包）。
 
 ## 交接协议
 
-- **开场**：`PROJECT.md` → `BACKLOG.md` → `.workbuddy/memory/` 最近 1–2 天
-- **收工**：更新本页「当前状态」；`memory/YYYY-MM-DD.md` 追加一条；BACKLOG 勾掉完成项
+- **开场**：`PROJECT.md` → `BACKLOG.md` → 有玩家反馈时看 `TRIAGE.md` 收件箱 →
+  `.workbuddy/memory/` 最近 1–2 天
+- **收工**：更新本页「当前状态」；`memory/YYYY-MM-DD.md` 追加一条；BACKLOG 勾掉完成项；
+  分诊结果写回 `TRIAGE.md`（收件箱清空，批留在「已分诊」）
 - **铁律**：不往 prompt / 事实卡里加"解释性、指导性"的话（"这是真的…不是幻觉"这类）。
   只写事实；任何带解释的句子先给玩家过审
 - **风格**：宁可空着也不编；改完必须自己验证一遍再报"完成"
