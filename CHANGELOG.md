@@ -2,6 +2,20 @@
 
 ## 未发布（0.3.5 之后）
 
+### 改：两个大文件拆成模块（纯搬运，行为不变）
+
+`dd_scribe.py` 4507 行、`overlay.py` 3006 行，改一处要翻很久。按职责整块搬走：
+
+- 数据层：`dts_core`（解码/正则/清洗）→ `dts_loc`（本地化）→ `dts_data`
+  （名册/战役日志/奇物）→ `dts_scene`（Scribe）→ `dts_facts`（事实卡）→
+  `dts_llm`（prompt/调用）；`dd_scribe.py` 只剩入口与映射包维护（约 660 行）。
+- 界面层：`ov_common`（常量/Win32）→ `ov_view`（窗/排版/动画）与
+  `ov_pages`（设置台/世界知识/调试）；`overlay.py` 只剩
+  `class Overlay(OverlayPages, OverlayView)` 与 main（51 行）。
+- `make_beta.py` 白名单补 9 个新文件——漏一个玩家侧就 `ImportError`。
+- 验证：全量 `py_compile`、`dd_scribe.py --status`、`overlay.py --demo`、
+  四个页面逐个打开、`launch.py` 端到端起停一次。
+
 ### 改：战斗卡「这些对手的手段」→「敌人技能信息」，并让世界知识覆盖它
 
 - 标签改成 `敌人技能信息：`，后面仍跟一句「上面只是它们会什么；这一回合谁出了手，

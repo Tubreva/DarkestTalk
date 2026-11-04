@@ -32,10 +32,31 @@ persist.*.json ──解码─┴→ 场景 scene → 事实卡 facts → prompt
 
 ## 文件地图
 
+**数据层**（`dd_scribe.py` 入口，按依赖从下往上：core → loc/data → scene → facts → llm）
+
 | 文件 | 行数 | 管什么 |
 |---|---:|---|
-| `dd_scribe.py` | 4507 | 日志解析、存档解码调度、场景/事实卡、prompt 组装、调模型 |
-| `overlay.py` | 3006 | 覆盖窗、设置台、世界知识、存档选择、调试记录 |
+| `dts_core.py` | 264 | 存档解码、正则、文本清洗、小工具 |
+| `dts_loc.py` | 331 | `Loc`：内部 id → 显示文字（含 `.loc2`、53 哈希反查） |
+| `dts_data.py` | 556 | `Roster` / `Campaign` / `CurioWatch` |
+| `dts_scene.py` | 1734 | `Scribe`：app.log → 场景 |
+| `dts_facts.py` | 854 | 知识匹配、队伍档案、场景 → 事实卡 |
+| `dts_llm.py` | 256 | prompt 组装、`Sink`、`call_llm` |
+| `dd_scribe.py` | ~660 | 入口：参数、主循环、映射包维护、`--status` |
+
+**界面层**（`overlay.py` 入口，两个 mixin 合成 `Overlay`）
+
+| 文件 | 行数 | 管什么 |
+|---|---:|---|
+| `ov_common.py` | 227 | 常量、Win32 小工具、语言包 |
+| `ov_view.py` | 1068 | 建窗、排版、逐字动画、置顶、拖拽 |
+| `ov_pages.py` | 1718 | 设置台、路径、世界知识、提示词、调试、日志导出 |
+| `overlay.py` | 51 | 入口：`class Overlay(OverlayPages, OverlayView)` + main |
+
+**其它**
+
+| 文件 | 行数 | 管什么 |
+|---|---:|---|
 | `loc_index.py` | 1117 | 建映射库（扫 xml + .loc2 + heroes/monsters/quirk） |
 | `loc2.py` | — | `.loc2` 二进制本地化解析（格式自研逆向） |
 | `launch.py` | 420 | 启动编排、映射库校验、子进程管理 |
@@ -45,6 +66,9 @@ persist.*.json ──解码─┴→ 场景 scene → 事实卡 facts → prompt
 | `paths.py` | — | 游戏/存档/mod 自动探测、多存档槽 |
 | `savedec.py` | — | 调 DDSaveEditor.jar 把存档转 JSON |
 | `version.py` | — | 版本号唯一来源 |
+
+> 拆分只做过"整块搬运"，没改任何行为。新模块都加了 `from dts_core import *` /
+> `from ov_common import *`，所以别再往模块之间加横向依赖。
 
 ## 数据目录（不在仓库里）
 
@@ -68,6 +92,8 @@ persist.*.json ──解码─┴→ 场景 scene → 事实卡 facts → prompt
   - **前情回看**（`recent_out` + `recap_text`，跟「回看几回合」走）
   - 战斗卡「敌人技能信息」+ 玩家世界知识原样覆盖
   - 启动器窗口常驻置顶（600ms 重压）
+  - **大文件拆分**：`dd_scribe.py` 4507 → 7 个 `dts_*.py`（入口只剩 ~660 行）；
+    `overlay.py` 3006 → `ov_common/ov_view/ov_pages` + 51 行入口。纯搬运，行为未变。
 
 ## 已知问题
 
@@ -88,6 +114,22 @@ persist.*.json ──解码─┴→ 场景 scene → 事实卡 facts → prompt
 `version.py` 改版本 → `python make_beta.py`（白名单打包 + 敏感词扫描）
 → `dist/` 取 zip 与 SHA256SUMS → 拷 `_archive/<版本>/`。
 **GitHub 只在 0.x 整数版本推**（0.2、0.3、0.4），补丁版本只本地提交。
+
+## 新会话怎么开（复制这段给 agent）
+
+```
+继续 DarkestTalk。先读这三份，别问我要背景：
+- dd_ai/PROJECT.md   ← 状态页：架构、文件地图、验证清单、交接协议
+- dd_ai/BACKLOG.md   ← P0 待办的验收标准
+- .workbuddy/memory/MEMORY.md ← 工程事实（存档字段、Tk、UI 基准…）
+
+可用技能：darkest-talk-dev（改完验证）、darkest-talk-debug（卡里缺字段/阵营错/名字是数字）、
+darkest-talk-release（发版打包）。
+
+本轮目标：<在这里写一句话>
+约束：改完按 dev 技能的五步验证；不往 prompt/事实卡里加解释性句子；
+      宁可空着也别编；不确定的先问我。
+```
 
 ## 交接协议
 

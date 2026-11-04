@@ -39,6 +39,10 @@ INCLUDE = [
     "prompts.py", "paths.py", "savedec.py", "loc_index.py", "housekeeping.py",
     "logexport.py", "version.py", "datadir.py", "i18n.py",
     "knowledge.py", "loc2.py",
+    # 2026-11-04 拆分出来的模块（dd_scribe / overlay 各一组）
+    "dts_core.py", "dts_loc.py", "dts_data.py", "dts_scene.py",
+    "dts_facts.py", "dts_llm.py",
+    "ov_common.py", "ov_view.py", "ov_pages.py",
     "lang",
     "config.example.json", "README.md", "CHANGELOG.md",
     "README-FIRST.txt", "LICENSE.txt", "THIRD-PARTY-NOTICES.md",

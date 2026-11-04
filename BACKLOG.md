@@ -47,6 +47,11 @@
 
 ## 已完成（近期，留档）
 
+- [x] 项目化：`PROJECT.md`（状态页）+ `BACKLOG.md` + 三个流程技能
+      （dev / release / debug，在 `.workbuddy/skills/`）
+- [x] **大文件拆分**：`dd_scribe.py` 4507 → `dts_core/loc/data/scene/facts/llm` + 660 行入口；
+      `overlay.py` 3006 → `ov_common/ov_view/ov_pages` + 51 行入口。
+      验证：全量编译、`--status`、覆盖窗 `--demo`、四个页面能开、`launch.py` 端到端起停。
 - [x] `.loc2` 本地化解析（`loc2.py`，格式自研逆向；映射库 schema 8）
 - [x] 城镇事件 / 建筑名 53 哈希 id 反查
 - [x] 战斗卡「敌人技能信息」+ 世界知识覆盖
