@@ -567,12 +567,15 @@ def scene_to_facts(sc, loc, lean=False):
                          "也不要把没出手的写成出手）")
         if sc.get("enemy_kb") and sc.get("enemy_ids"):
             docs = sc.get("enemy_docs") or {}
-            tips = []
+            tips, shown = [], set()
             for cid in sc["enemy_ids"][:6]:
                 nm = safe_name(loc.monster(cid))
                 body = (docs.get(cid) or "").strip()
                 if body:
                     # 玩家在「世界知识」里写的原文，一字不动地顶掉自动技能表
+                    if body in shown:
+                        continue      # 同一角色的几个形态共用一份正文：只写一次
+                    shown.add(body)
                     tips.append("%s：%s" % (nm, "；".join(
                         x.strip() for x in body.splitlines() if x.strip())))
                     continue
@@ -637,11 +640,13 @@ def scene_to_facts(sc, loc, lean=False):
             lines += [line(a) for a in foe_acts]
         # 倒下的敌人单独一行：日志不说"谁杀的"，所以不给任何出手者记击杀，
         # 否则会出现"犁马放倒 1 个"这种把敌人写成刽子手的句子。
+        # slain 现在是 [{"guid","name"}]（_slain_merge 的产物），不再是纯字符串列表。
+        # 名字只在这一处算一次，下面"还活着的敌人"也复用，避免两套取值口径打架。
+        names = []
         if sc.get("slain"):
             # 存档里还在场上的 guid 不算真死：boss 血量归零会打一条 death start，
             # 过一会儿又站起来（阎罗王就是），只看日志会把它写成"倒下两次"。
             ids = {str(x) for x in ((sc.get("raid_live") or {}).get("foe_ids") or [])}
-            names = []
             for x in sc["slain"]:
                 nm = (x.get("name") if isinstance(x, dict) else str(x)) or ""
                 g = str(x.get("guid") or "") if isinstance(x, dict) else ""
@@ -660,7 +665,7 @@ def scene_to_facts(sc, loc, lean=False):
         if rl.get("foes"):
             # 快照可能比这一拍旧十几秒：只留"这一拍还在场上的"，免得写出已经倒下的
             alive = set(sc.get("enemies") or [])
-            dead = {n.split("×")[0] for n in (sc.get("slain") or [])}
+            dead = set(names)
             foes = [f for f in rl["foes"]
                     if (not alive or f.split("（")[0] in alive)
                     and f.split("（")[0] not in dead]
