@@ -58,7 +58,6 @@ class Scribe:
         # 玩家在「世界知识」里为敌人写的正文（knowledge_overrides.json 的
         # monsters:* 条目），按 id 与「同族」两套索引；有就顶掉自动技能行
         self.mob_doc = {}
-        self.mob_doc_stem = {}
         # 显示名 -> 正文：同一角色的多形态（阎罗王 first/second/third 其实是同一场
         # boss 的三段）共用一个名字，玩家往往只写了其中一形态。
         # 同名下若有多份**不同**正文，这个值是 None —— 不猜，宁可退回技能表。
@@ -71,7 +70,6 @@ class Scribe:
         self._at_town = False
         self.last_area_kind = ""  # 刚离开的那段是房间还是走廊（战斗就发生在那儿）
         self.battle = None
-        self._battles = {}        # id -> 战况字典：出卡后还要回写"技能已报"
         self.round = None
         self.raid_live = None      # 后台解出来的 persist.raid.json（敌方血量/火把/任务）
         self.actor = None
@@ -666,6 +664,9 @@ class Scribe:
             h = self.live_hero(g, h0)
             qids = list(h.get("quirks") or [])
             tids = list(h.get("trinkets") or [])
+            # 疾病在名册里也是"怪癖 id"，靠 diseases 集合分流；两栏分开列，
+            # 免得卡里把「染病」写成「怪癖」
+            dids = [q for q in qids if q in self.diseases]
             out.append({
                 "guid": g,
                 "name": h.get("name") or self.loc.hero_class(c),
@@ -678,6 +679,8 @@ class Scribe:
                 "virtue_id": h.get("virtue") or "",
                 "quirks": [self.loc.quirk(q) for q in qids],
                 "quirk_ids": qids,
+                "diseases": [self.loc.quirk(q) for q in dids],
+                "disease_ids": dids,
                 "trinkets": [self.loc.trinket(t) for t in tids],
                 "trinket_ids": tids,
                 # 死活以 roster.status 为准（3 = 阵亡）。血量不能当判据：
@@ -890,18 +893,18 @@ class Scribe:
     def enemy_docs(self, classes):
         """这一战的敌人里，玩家在「世界知识」写过正文的那些：{id: 正文}。
 
-        先按 id 精确匹配（`monsters:yama_first_A`）；对不上再按**同族**匹配
-        （去掉末尾 `_A/_B/_C` 这类变体后缀）；再对不上才按**显示名**匹配 ——
+        先按 id 精确匹配（`monsters:yama_first_A`）；对不上再按**显示名**匹配 ——
         阎罗王的一形态叫 `yama_first_A`、二形态 `yama_second_A`、三形态
-        `yama_third_A`，是同一场 boss 的三段，玩家只写了一段，另两段也该用它的设定。
-        显示名兜底只在"同名下只有一份正文"时生效（见 `mob_doc_name`），
-        同名多份不同正文就不猜，免得把 A 的设定套到 B 头上。
+        `yama_third_A`，是同一场 boss 的三段，玩家只写了一段，另两段也该用它。
+
+        刻意不再按"去掉 `_A/_B/_C` 同族"匹配：`yama_third_A` 会因此吃到
+        `yama_third_B`（阎王化身）的正文，同一个名字下冒出两段不同的设定，
+        比漏一条更误导。显示名兜底只在"同名下只有一份正文"时生效
+        （见 `mob_doc_name`），同名多份不同正文就不猜。
         """
         out = {}
         for cid in (classes or ()):
             doc = self.mob_doc.get(cid)
-            if not doc:
-                doc = self.mob_doc_stem.get(re.sub(r"_[A-Za-z]$", "", str(cid)))
             if not doc:
                 nm = (self.loc.monster(cid) or "").strip()
                 if nm:
@@ -909,21 +912,6 @@ class Scribe:
             if doc:
                 out[cid] = doc
         return out
-
-    def note_kb_sent(self, scene):
-        """这一拍的敌人技能确实进了卡 → 记账，本场不再重复。
-
-        必须在**事实卡生成成功之后**才记（调用点在 dd_scribe.drain 里）。
-        提前记的话，生成失败被丢掉的那一拍会把"已报"标上，
-        这个敌人的技能就再也补不回来了 —— 0240 那场荒野战斗就是这样丢的。
-        """
-        ids = scene.get("enemy_ids") or ()
-        if not ids:
-            return
-        b = self._battles.get(scene.get("battle_id"))
-        if b is None:
-            return                              # 认不出是哪一场，宁可不记
-        b.setdefault("kb_done", set()).update(ids)
 
     def close_round(self, force=False):
         """收一拍。force=True 是"这场战斗结束了"，不受回合数与显著性约束。
@@ -972,18 +960,14 @@ class Scribe:
                     score += 1.5 * a.get("heal", 0)
             if score < salience:
                 return
-        # 「敌人技能信息」按敌人逐个记账：本场报过的 id 不再重复，没报过的必补。
-        # 旧写法是"整场只报第一张卡"（b["kb_shown"]），两个坑：
-        #   1) 那张卡若被下游异常丢掉，这一场就再也不报了（0240 包里就是这样：
-        #      荒野那场第 1 回合的卡被 AttributeError 吃掉，第 2 回合起再没技能行）；
-        #   2) 第一张卡往往只有先出手的杂兵，比杂兵晚出手的 boss 永远轮不到
-        #      （阎罗王那场，判官的手写设定一次都没进 prompt）。
+        # 两方名单每拍都全量带走（玩家要求：卡尾「我方 / 敌方」两段，每回合都列）。
+        # 以前是"整场只报一次"，一旦那张卡出问题、或 boss 比杂兵晚出手，
+        # 模型后半场就完全看不到这些设定，写出来的东西忽有忽无。
         classes = set(b.get("enemy_classes") or ())
         for v in (self.snapshot.get("enemy") or {}).values():
             if isinstance(v, dict) and v.get("cls"):
                 classes.add(v["cls"])      # 站位表里的敌方，没出手也算"在场"
-        fresh = sorted(classes - set(b.get("kb_done") or ()))
-        show_kb = bool(fresh)
+        classes = sorted(classes)
         b["emitted_to"] = window[-1]["no"]
         self.emit({
             "kind": "combat_round", "t": window[0]["t"], "raid": None,
@@ -991,11 +975,10 @@ class Scribe:
             "round_to": window[-1]["no"], "focus_round": window[-1]["no"],
             "final_round": bool(force),
             "enemies": self.living_enemies(),
-            "enemy_ids": fresh if show_kb else sorted(classes),
-            "enemy_kb": show_kb,
-            # 玩家手写的敌人设定：按 id 取，取不到再按同族取
-            "enemy_docs": (self.enemy_docs(fresh)
-                           if show_kb else {}),
+            "enemy_ids": classes,
+            "enemy_kb": bool(classes),
+            # 玩家手写的敌人设定：按 id / 同族 / 显示名三级取
+            "enemy_docs": self.enemy_docs(classes),
             "corpses": self.corpse_note(),
             "party": self.party_names(),
             "actions": [a for rr in window for a in rr["actions"]],
@@ -1297,11 +1280,6 @@ class Scribe:
                                "rounds": deque(maxlen=64), "enemies": set(),
                                "fallback_enemies": set(), "enemy_classes": set(),
                                "seen_classes": set()}
-                # 出卡是排队后统一渲染的，那时 self.battle 可能已经换场了；
-                # 按 id 留个引用，好把"这一场的技能已经报过"写回原处
-                self._battles[self.battle["id"]] = self.battle
-                while len(self._battles) > 8:      # 只留最近几场，别一直涨
-                    self._battles.pop(next(iter(self._battles)))
             else:
                 self.close_round()
             if not self.battle["rounds"]:

@@ -487,6 +487,80 @@ def raid_notes(data, loc=None, heroes=None):
     return out
 
 
+def fight_rosters(sc, loc):
+    """卡尾的两方名单：我方逐人（特性/装备/疾病），敌方逐怪（介绍）。
+
+    为什么每拍都重发：模型只看这一张卡。漏一次，它就当这个人/这个敌人没有那些设定
+    ——「上一拍还有、下一拍就没了」的观感就是这么来的。玩家明确要求每回合都给。
+
+    格式上刻意让两边对应：都是「· 名字（身份）｜…」一行的写法，敌方后面接的是
+    玩家在「世界知识」里写的介绍（没写过就用自动技能表）。
+    """
+    out = []
+
+    def gear(p):
+        bits = []
+        for tid, nm in zip(p.get("trinket_ids") or (), p.get("trinkets") or ()):
+            eff = [e for e in (loc.trinket_effects(tid) or []) if e]
+            bits.append("%s（%s）" % (nm, "、".join(eff[:2])) if eff else nm)
+        return bits
+
+    party = sc.get("ctx") or []
+    if party:
+        out.append("【我方】")
+        for p in party:
+            seg = []
+            if p.get("hp") is not None:
+                seg.append("血量 %d" % round(p["hp"]))
+            if p.get("stress") is not None:
+                seg.append("压力 %d" % round(p["stress"]))
+            dids = set(p.get("disease_ids") or ())
+            # 疾病在名册里也是怪癖 id：这里剔掉，免得同一件事既算特性又算疾病。
+            # 同名去重（mod 里同一个怪癖可能挂两条 id，读起来像"神之子、神之子"）
+            qs, seen_q = [], set()
+            for q, qid in zip(p.get("quirks") or (), p.get("quirk_ids") or ()):
+                if qid in dids or not q or q in seen_q:
+                    continue
+                seen_q.add(q)
+                qs.append(q)
+            if qs:
+                seg.append("特性：" + "、".join(qs))
+            if p.get("diseases"):
+                seg.append("疾病：" + "、".join(p["diseases"]))
+            eq = gear(p)
+            if eq:
+                seg.append("装备：" + "、".join(eq))
+            if p.get("affliction"):
+                seg.append("已陷入" + p["affliction"])
+            if p.get("fallen"):
+                seg.append("已倒下")
+            out.append("· %s（%s）｜%s"
+                       % (p.get("name") or "", p.get("class") or "",
+                          "｜".join(seg) if seg else "无特别之处"))
+    foes, shown = [], set()
+    docs = sc.get("enemy_docs") or {}
+    for cid in (sc.get("enemy_ids") or []):
+        nm = safe_name(loc.monster(cid) or cid)
+        body = (docs.get(cid) or "").strip()
+        if body:
+            if body in shown:
+                continue        # 同一角色的几个形态共用一份正文：只列一次
+            shown.add(body)
+            info = "；".join(x.strip() for x in body.splitlines() if x.strip())
+        else:
+            sk = loc.monster_skills(cid) or loc.monster_skills_by_name(nm)
+            info = "、".join(sk) if sk else ""
+        foes.append("· %s：%s" % (nm, info) if info else "· %s（暂无资料）" % nm)
+    if foes:
+        out.append("【敌方】")
+        out += foes
+    if not out:
+        return []
+    out.append("（以上是双方此刻的设定，只作参考；这一拍谁出了手、谁倒下，"
+               "以上面的回合记录为准）")
+    return [""] + out
+
+
 def scene_to_facts(sc, loc, lean=False):
     tag = _quest_tag(sc)
     meta = _quest_meta(sc)
@@ -565,27 +639,6 @@ def scene_to_facts(sc, loc, lean=False):
         elif sc["enemies"]:
             lines.append("（这一回合的对手就是这些：不要加名单外的，"
                          "也不要把没出手的写成出手）")
-        if sc.get("enemy_kb") and sc.get("enemy_ids"):
-            docs = sc.get("enemy_docs") or {}
-            tips, shown = [], set()
-            for cid in sc["enemy_ids"][:6]:
-                nm = safe_name(loc.monster(cid))
-                body = (docs.get(cid) or "").strip()
-                if body:
-                    # 玩家在「世界知识」里写的原文，一字不动地顶掉自动技能表
-                    if body in shown:
-                        continue      # 同一角色的几个形态共用一份正文：只写一次
-                    shown.add(body)
-                    tips.append("%s：%s" % (nm, "；".join(
-                        x.strip() for x in body.splitlines() if x.strip())))
-                    continue
-                sk = loc.monster_skills(cid) or loc.monster_skills_by_name(nm)
-                if sk:
-                    tips.append("%s（%s）" % (nm, "、".join(sk[:4])))
-            if tips:
-                lines.append("敌人技能信息：" + "；".join(tips))
-                lines.append("（上面只是它们会什么；这一回合谁出了手，"
-                             "以「敌方出手」为准）")
 
         # 存档里每个单位记着"最后一次伤害来源"，据此把这一下落到具体目标上。
         # 只有命中次数 > 0 才写，免得把上一拍残留的来源写成本拍的战果。
@@ -681,24 +734,14 @@ def scene_to_facts(sc, loc, lean=False):
             lines.append("这一拍里发生的事（只在这一拍有效，下一拍不再提）：")
             lines += eff
 
+        # 队伍状态与背包：以前这里每人只写前 3 个怪癖、饰品只在第 1 回合报，
+        # 现在统一挪到卡尾的【我方】，全量列、每回合都列（见 fight_rosters）
         if not lean:
-            for p in sc["ctx"]:
-                extra = []
-                if p.get("affliction"):
-                    extra.append("已陷入" + p["affliction"])
-                if p.get("stress") is not None and p["stress"] >= 60:
-                    extra.append("压力%s" % p["stress"])
-                if p.get("trinkets") and sc.get("round_from") == 1:
-                    extra.append("佩饰 " + "、".join(p["trinkets"]))
-                if p.get("quirks"):
-                    extra.append("怪癖：" + "、".join(p["quirks"][:3]))
-                if extra:
-                    lines.append("· 状态｜%s（%s）：%s"
-                                 % (p["name"], p["class"], "；".join(extra)))
-            # 背包跟在角色后面：还剩多少补给，决定"敢不敢继续往里走"
             rlb = sc.get("raid_live") or {}
             if rlb.get("bag"):
                 lines.append("背包：" + "、".join(rlb["bag"]))
+        # 两方名单放在卡尾：先事实、后参考，模型按顺序读，正文不会被名单打断
+        lines += fight_rosters(sc, loc)
         return "\n".join(lines)
 
     if sc["kind"] == "map_area":

@@ -248,9 +248,6 @@ def main():
                 print("[跳过] 这一拍的事实卡生成失败（%s）：" % sc.get("kind"))
                 traceback.print_exc()
                 continue
-            # 敌人技能真的写进卡了才算"报过"：上面 except 丢掉的那一拍不算，
-            # 否则那个敌人的技能会永远不再出现
-            scribe.note_kb_sent(sc)
             sink.write_scene(sc, facts)
             print("\n" + facts)
             # 回城那一幕不用出击档案：这一趟已经结束，重点是这一周镇上发生了什么
@@ -404,7 +401,6 @@ def main():
                 continue
             _mid = _k[len("monsters:"):]
             scribe.mob_doc[_mid] = _body
-            scribe.mob_doc_stem[re.sub(r"_[A-Za-z]$", "", _mid)] = _body
             # 同名的多个形态（阎罗王 first/second/third）共用一份正文；
             # 同名下出现两份**不同**正文时置 None，表示"不猜"
             _title = (_v.get("title") or "").strip()
