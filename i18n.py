@@ -37,10 +37,6 @@ _installed = {"done": False}
 
 
 # ------------------------------------------------------------------ 语言发现
-def lang_dir():
-    return LANG_DIR
-
-
 def _read(path):
     try:
         with open(path, encoding="utf-8-sig") as f:

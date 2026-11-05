@@ -243,25 +243,25 @@ def main():
             # 以前 scene_to_facts 抛一个 TypeError，跟随后台进程就直接退出，
             # 覆盖窗跟着被收掉，看起来就是"整晚白打、程序闪退"。
             try:
-                facts = scene_to_facts(sc, loc)
+                facts = scene_to_facts(sc, loc, cfg)
             except Exception:
                 print("[跳过] 这一拍的事实卡生成失败（%s）：" % sc.get("kind"))
                 traceback.print_exc()
                 continue
             sink.write_scene(sc, facts)
             print("\n" + facts)
-            # 回城那一幕不用出击档案：这一趟已经结束，重点是这一周镇上发生了什么
-            # 回城也带队伍档案：这一周归来的四个人，身上的病和怪癖正是该写的
-            pack = scribe.party_pack_text(sc.get("kind", ""))
+            # 先记下"这一趟里刚发生的变化"（换装/染病/治愈），再取这一拍要用的部分。
+            # 回城那一拍不算变化：那一周的结果已经写在城镇事件里了。
+            scribe.note_party_changes()
             changes = [] if sc.get("kind") == "town" else scribe.take_changes()
             bible = scribe.party_bible_text((cfg.get("world_bible") or "").strip())
             recap = scribe.recap_text()
             if args.dry:
-                sp, up = build_prompt(sc, loc, cfg, pack=pack, bible=bible,
+                sp, up = build_prompt(sc, loc, cfg, bible=bible,
                                       changes=changes, recap=recap)
                 print("  [prompt]\n" + "\n".join("    " + x for x in up.splitlines()))
             elif args.llm and cfg.get("api_key"):
-                sp, up = build_prompt(sc, loc, cfg, pack=pack, bible=bible,
+                sp, up = build_prompt(sc, loc, cfg, bible=bible,
                                       changes=changes, recap=recap)
                 try:
                     text = call_llm(sp, up, cfg)
@@ -476,7 +476,6 @@ def main():
                     _notes[_tag] = {"body": _body}
         if _tags:
             scribe.diseases = _tags
-            scribe.disease_notes = _notes
             # 疾病在名册里也是怪癖 id：正文顺手挂进 quirk_doc，
             # 这样【玩家队伍角色】那一行写成「疾病：沉眠（说明）」而不是只有名字
             for _tag, _note in _notes.items():
@@ -494,11 +493,8 @@ def main():
             try:
                 raw_dis = json.load(open(dpath, encoding="utf-8"))
                 # 新格式是 dict（id → 类型/说明/提示/效果），旧包是 id 列表。
-                # 两种都当"哪些 quirk 算疾病"用；dict 额外提供注释。
+                # 两种都当"哪些 quirk 算疾病"用。
                 scribe.diseases = set(raw_dis)
-                if isinstance(raw_dis, dict):
-                    scribe.disease_notes = {k: v for k, v in raw_dis.items()
-                                            if isinstance(v, dict)}
             except Exception:
                 pass
 

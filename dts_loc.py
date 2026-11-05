@@ -352,22 +352,6 @@ class Loc:
         eff = [clean_markup(e) for e in (d.get("effects") or [])]
         return [e for e in eff if e][:4]
 
-    def trinket_tip(self, tid):
-        """饰品的效果文本。本体没有，部分 mod 写成 <id>_tooltip。"""
-        if not tid:
-            return ""
-        return (self.pick(tid + "_tooltip")
-                or self.pick("str_inventory_title_trinket" + tid + "_tooltip") or "")
-
     def skill(self, cls, sid):
         return (self.pick("combat_skill_name_%s_%s" % (cls, sid))
                 or self.pick("combat_skill_name_" + sid) or sid)
-
-    def barks(self, cls, tag):
-        v = self.zh.get("%s+str_bark_%s" % (cls, tag))
-        if not v:
-            return []
-        vs = v if isinstance(v, list) else [v]
-        return [fix_mojibake(x) for x in vs]
-
-

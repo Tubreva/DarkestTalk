@@ -97,7 +97,6 @@ class Roster:
         return bool(h) and not h.get("dead")
 
 
-
 # ------------------------------------------------------------------ 战役日志
 class Campaign:
     """解码后的 persist.campaign_log.json → 每一趟的战果。"""
@@ -292,8 +291,6 @@ class Campaign:
         }
 
 
-
-
 # ------------------------------------------------------------------ 奇物互动
 # 日志里没有"谁动了哪个奇物"这种行，但三份存档合起来能还原：
 #   persist.curio_tracker.json  每次互动的结果类别（loot / buff / heal_gen …）
@@ -441,12 +438,6 @@ class CurioWatch:
     # ---------------- 对外
     def set_area(self, area, tile):
         self.area_hint = (area or "", int(tile or 0))
-
-    def prime(self):
-        """开始跟随时先建基线：当前记录内容、人物状态、地图快照。"""
-        self.last_sigs = None
-        self.poll()
-
     @staticmethod
     def _sig(rec):
         """一条追踪记录的身份：curio / 用品 / 结果。

@@ -75,10 +75,6 @@ def _mask(text, extra=()):
     return text
 
 
-def _mask_lines(lines, extra=()):
-    return [_mask(x, extra) for x in lines]
-
-
 def _mask_path(p):
     """路径脱敏：抹掉用户名、把盘符换成 <盘>，保留层级（还能看出装在哪一层）。"""
     p = _mask(p or "")

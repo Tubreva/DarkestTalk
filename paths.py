@@ -432,12 +432,6 @@ def game_from_save(save_dir):
     return ""
 
 
-def find_save_near(game_dir):
-    """只在游戏目录旁边找（不扫文档目录），给"最近一次"之类的小用途。"""
-    root = steam_root_of(game_dir)
-    return _newest_profile(root) if root else ""
-
-
 # ------------------------------------------------------------------ mod / 工坊
 def find_workshop(game=""):
     env = (os.environ.get("DD_WORKSHOP") or "").strip()

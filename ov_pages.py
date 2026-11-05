@@ -1396,7 +1396,7 @@ class OverlayPages:
         tk.Label(body, text="三段提示词：世界观与文风进 system，角色状态进 user。改完点保存，1–2 秒内生效。",
                  bg=ui["bg"], fg=ui["ink"], font=("Microsoft YaHei", 10)
                  ).place(x=16, y=10)
-        tk.Label(body, text="角色状态里 {{同伴}} / {{背景}} / {{变化}} 是数据插入点；删掉哪个，那一块就不发。",
+        tk.Label(body, text="角色状态里 {{背景}} / {{变化}} 是数据插入点；删掉哪个，那一块就不发。",
                  bg=ui["bg"], fg=ui["dim"], font=("Microsoft YaHei", 9)
                  ).place(x=16, y=34)
 
@@ -1481,7 +1481,7 @@ class OverlayPages:
                 action=("恢复内置", lambda: restore("style", DEFAULT_STYLE, "文风-system")))
         section("role", "【角色状态-user】",
                 "跟着每一场的事实一起发。标题、说明文字、结尾那句都归这里；"
-                "{{同伴}} 是队伍档案，{{背景}} 是状态补充，{{变化}} 是这一趟刚发生的变化。",
+                "{{背景}} 是状态补充，{{变化}} 是这一趟刚发生的变化。",
                 role_txt, 10,
                 action=("恢复内置", lambda: restore("role", DEFAULT_USER_TEMPLATE, "角色状态-user")))
 
@@ -1556,167 +1556,3 @@ class OverlayPages:
         win.lift()
         win.focus_force()
         win.after(150, lambda: boxes["world"].focus_set())
-
-    # ---------------- 旧的两个独立编辑器（不再挂到界面；入口已合并为 open_prompt_suite）
-    def open_world_editor(self):
-        if self._reuse("world"):
-            return
-        ui = T.ui()
-        cfg = self.load_user_cfg()
-        win = tk.Toplevel(self.root)
-        win.title("DarkestTalk · 世界观")
-        self._own("world", win)
-        win.geometry("%dx%d+%d+%d" % (880 + 2 * T.PAD, 620 + T.Shell.BAR_H + 2 * T.PAD,
-                                       max(10, self.cfg["x"] - 20),
-                                       max(10, self.cfg["y"] + 20)))
-        win.configure(bg=ui["bg"])
-        T.shell(win, "DarkestTalk · 世界观", win.destroy, 880 + 2 * T.PAD,
-                620 + T.Shell.BAR_H + 2 * T.PAD)
-        body = T.content(win, 880, 620)
-        self.make_editable(win)
-        if cfg.get("__broken__"):
-            tk.Label(body, text="⚠ config.json 解析失败，按空配置显示；保存时会先备份",
-                     bg="#2a0a0e", fg="#ebebd5", font=("Microsoft YaHei", 9)
-                     ).place(x=16, y=10)
-
-        tk.Label(body,
-                 text="世界观补充：优先级最高。写 mod 角色的来历、人物之间的关系、哪些名字容易被误解。",
-                 bg=ui["bg"], fg=ui["ink"], font=("Microsoft YaHei", 10)
-                 ).place(x=16, y=34)
-        tk.Label(body,
-                 text="写「事实」比写「形容词」有用；这里的名字必须和日志里出现的一致。Ctrl+S 保存。",
-                 bg=ui["bg"], fg=ui["dim"], font=("Microsoft YaHei", 9)
-                 ).place(x=16, y=58)
-
-        box = tk.Text(body, bg=ui["panel"], fg=ui["ink"], bd=0, insertbackground=ui["ink"],
-                      wrap="word", font=("Microsoft YaHei", 10), padx=10, pady=8)
-        box.place(x=16, y=82, width=812, height=418)
-        bar = T.scroll(body, box.yview)
-        bar.place(x=828, y=82, height=418)
-        box.config(yscrollcommand=bar.set)
-
-        # 世界观：存过就用存的（空也算存过），没存过才铺骨架
-        wb = (cfg.get("world_bible") or "").strip()
-        if "world_bible" not in cfg:
-            md = os.path.join(DATA, "world", "default", "world_bible.md")
-            if os.path.exists(md):
-                try:
-                    wb = open(md, encoding="utf-8").read().strip()
-                except Exception:
-                    wb = ""
-        # 存过就显示存的（空也照显示），没存过才给骨架
-        box.insert("1.0", wb if "world_bible" in cfg else (wb or WORLD_TEMPLATE))
-
-        status = tk.Label(body, text="", bg=ui["bg"], fg=ui["dim"],
-                          font=("Microsoft YaHei", 9))
-        status.place(x=16, y=580)
-
-        def save():
-            txt = box.get("1.0", "end-1c").strip()
-            cfg.pop("__broken__", None)
-            # 模板原样保存等于没写——存空串，避免占位符进 prompt
-            cfg["world_bible"] = "" if txt == template.strip() else txt
-            cfg["world_bible_on"] = True
-            try:
-                self.save_user_cfg(cfg)
-                status.config(text="已保存（%d 字符）→ 读回验证 ✓ · 1–2 秒内生效"
-                              % len(txt), fg="#a9b58f")
-            except Exception as e:
-                status.config(text=tr("保存失败：%s") % e, fg="#d4232a")
-
-        def btn(x, y, w, t, cmd, primary=False):
-            T.button(body, x, y, w, 30, t, cmd, "red" if primary else "plate", 10)
-
-        btn(16, 512, 120, "保存", save, primary=True)
-        btn(144, 512, 100, "关闭", win.destroy)
-
-        win.lift()
-        win.focus_force()
-        win.after(150, box.focus_set)
-        win.bind("<Escape>", lambda e: win.destroy())
-        win.bind("<Control-s>", lambda e: save())
-
-    # ---------------- 文风编辑器
-    def open_style_editor(self):
-        if self._reuse("style"):
-            return
-        ui = T.ui()
-        cfg = self.load_user_cfg()
-        win = tk.Toplevel(self.root)
-        win.title("DarkestTalk · 文风")
-        self._own("style", win)
-        win.geometry("%dx%d+%d+%d" % (880 + 2 * T.PAD, 620 + T.Shell.BAR_H + 2 * T.PAD,
-                                       max(10, self.cfg["x"] - 20),
-                                       max(10, self.cfg["y"] + 20)))
-        win.configure(bg=ui["bg"])
-        T.shell(win, "DarkestTalk · 文风", win.destroy, 880 + 2 * T.PAD,
-                620 + T.Shell.BAR_H + 2 * T.PAD)
-        body = T.content(win, 880, 620)
-        self.make_editable(win)
-        if cfg.get("__broken__"):
-            tk.Label(body, text="⚠ config.json 解析失败（可能手改坏了），"
-                     "现在按空配置显示；保存时会先备份到 config.json.bak",
-                     bg="#2a0a0e", fg="#ebebd5", font=("Microsoft YaHei", 9)
-                     ).place(x=16, y=34)
-
-        tk.Label(body, text="你要的文风与规矩都写在这里。留空 = 使用内置。保存后 1–2 秒内生效。",
-                 bg=ui["bg"], fg=ui["ink"], font=("Microsoft YaHei", 10)
-                 ).place(x=16, y=10)
-        tk.Label(body, text="事实清单不给你的东西，写进这里也没用；这里只管「怎么写」，不管「发生了什么」。",
-                 bg=ui["bg"], fg=ui["dim"], font=("Microsoft YaHei", 9)
-                 ).place(x=16, y=34)
-
-        box = tk.Text(body, bg=ui["panel"], fg=ui["ink"], bd=0, insertbackground=ui["ink"],
-                      wrap="word", font=("Microsoft YaHei", 10), padx=10, pady=8)
-        box.place(x=16, y=60, width=812, height=440)
-        bar = T.scroll(body, box.yview)
-        bar.place(x=828, y=60, height=440)
-        box.config(yscrollcommand=bar.set)
-        box.insert("1.0", (cfg.get("system_prompt") or "").strip() or DEFAULT_STYLE)
-
-        status = tk.Label(body, text="", bg=ui["bg"], fg=ui["dim"],
-                          font=("Microsoft YaHei", 9))
-        status.place(x=16, y=580)
-
-        def save():
-            txt = box.get("1.0", "end-1c").strip()
-            # 与内置完全一致时存空串：以后内置改了，玩家这里自动跟着更新
-            cfg["system_prompt"] = "" if txt == DEFAULT_STYLE.strip() else txt
-            try:
-                self.save_user_cfg(cfg)
-                status.config(text="已保存（%d 字符）→ 读回验证 ✓ · 主程序 1–2 秒内自动重载"
-                              % len(txt), fg="#a9b58f")
-            except Exception as e:
-                status.config(text=tr("保存失败：%s") % e, fg="#d4232a")
-
-        def use_builtin():
-            box.delete("1.0", "end")
-            box.insert("1.0", DEFAULT_STYLE)
-            status.config(text="已载入内置提示词，点保存生效", fg=ui["dim"])
-
-        def load_preset(name):
-            box.delete("1.0", "end")
-            box.insert("1.0", PRESETS[name])
-            status.config(text=tr("已载入「%s」，可以继续改，点保存生效") % name, fg=ui["dim"])
-
-        def btn(x, y, w, t, cmd, primary=False):
-            T.button(body, x, y, w, 30, t, cmd, "red" if primary else "plate", 10)
-
-        btn(16, 512, 120, "保存", save, primary=True)
-        btn(144, 512, 108, "载入内置", use_builtin)
-        x = 264
-        for name in list(PRESETS)[:3]:
-            w = max(96, 18 * len(name))
-            if x + w > 700:
-                break
-            btn(x, 512, w, name, lambda n=name: load_preset(n))
-            x += w + 8
-        btn(716, 512, 108, "关闭", win.destroy)
-
-        win.lift()
-        win.focus_force()
-        win.after(150, box.focus_set)
-        win.bind("<Escape>", lambda e: win.destroy())
-        win.bind("<Control-s>", lambda e: save())
-
-    # ---------------- 文本流

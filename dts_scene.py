@@ -18,8 +18,8 @@ from datetime import datetime
 import loc2
 
 from dts_core import *      # noqa: F401,F403
-# 拆分时漏了这两个：Campaign 在 dts_data，队伍档案/阵亡合并/副本状态在 dts_facts。
-# 少了它们，close_round / close_area / party_pack_text 全是 NameError，
+# 拆分时漏了这两个：Campaign 在 dts_data，队伍变化/阵亡合并/副本状态在 dts_facts。
+# 少了它们，close_round / close_area / note_party_changes 全是 NameError，
 # 而 NameError 被 feed 的 try 吞掉，只打 traceback —— 表现是「程序在跑但不出卡」。
 from dts_data import *      # noqa: F401,F403
 from dts_facts import *     # noqa: F401,F403
@@ -92,7 +92,6 @@ class Scribe:
         self.curio_watch = None   # 由 main 注入：奇物互动探测器
         self.state_path = None
         self.diseases = set()
-        self.disease_notes = {}   # id -> {cls, effects, tip, name}，给「健康状态」补注释
         self.dead_guids = set()   # 本次运行里已经播报过阵亡的 guid（防止重复）
         self._unknown_seen = set()  # 认不出阵营的名字（只记一次日志，不刷屏）
         self._raw_seen = set()      # 本场日志里出现过的原始 actor 名
@@ -106,8 +105,6 @@ class Scribe:
         self._seen_effects = set()
         self._curio_done = set()  # 已经播报过的奇物记录键
         self._last_save = 0.0
-        self._pack_sig = None      # 队伍档案的缓存键（队员/装备/怪癖）
-        self._pack_text = ""
         self._ctx_prev = {}        # 上一次的队伍快照，用来算变化
         self.pending_changes = []  # 待播报的「刚刚的变化」
         # 这一趟刚打完时记一份"我们自己的归来记录"：回城那一幕用它，
@@ -527,16 +524,6 @@ class Scribe:
                     self.raid["quest"] = dict(q)
                     self.save_raid()
         return q
-
-    @staticmethod
-    def quest_line(q):
-        bits = [_txt(q.get("dungeon")), _txt(q.get("quest"))]
-        if q.get("difficulty"):
-            bits.append(_txt(q["difficulty"]))
-        if q.get("length"):
-            bits.append(_txt(q["length"]))
-        return " · ".join(x for x in bits if x)
-
     def where_line(self):
         kind = (self.area or {}).get("kind") or self.last_area_kind
         if not kind:
@@ -800,42 +787,22 @@ class Scribe:
             self.prime_effects()
         return len(self.heroes_in_raid)
 
-    def party_pack_text(self, kind=""):
-        """这一趟四个人的背景资料（放 user 段开头，跟着事实走）。
+    def note_party_changes(self):
+        """比一次上一次的队伍快照，把「这一趟里刚发生了什么变化」记下来。
 
-        - 每次调用都从名册现取：换装、染病、治愈、改名当场就跟上；
-        - 另外顺手比一次上一次，把"刚刚发生了什么变化"记成事件发给模型；
-        - 文本按签名缓存，签名没变就不重新排版（省 CPU，不是省 token）。
+        接口是无状态的：完整状态由事实卡尾的【玩家队伍角色】每拍全发；只有
+        跟上一拍对比，才知道**刚**换上什么、刚染了什么病 —— 那才是旁白的素材。
+        每张卡调用一次，回城那一拍也要（那周的治疗与愈合同样是变化）。
         """
-        cfg = self.cfg or {}
         ctx = self.party_context()
-        if ctx:
-            changes = party_diff(self._ctx_prev, ctx, self.loc, self.diseases)
-            if changes:
-                self.pending_changes.extend(changes)
-                for c in changes:
-                    print("[队伍] " + c)
-            self._ctx_prev = {p["guid"]: dict(p) for p in ctx}
-
-        if not cfg.get("knowledge_on", True) or not cfg.get("party_pack_on", True):
-            return ""
         if not ctx:
-            return ""
-        # 营地场景用营地那段介绍，其余用公会那段；两者分开缓存
-        mode = "camp" if kind == "camp" else "field"
-        sig = (mode,) + tuple((p.get("guid"), p.get("name"), p.get("class_id"),
-                               bool(p.get("fallen")),      # 阵亡要立刻反映到档案
-                               tuple(p.get("quirk_ids") or ()),
-                               tuple(p.get("trinket_ids") or ())) for p in ctx)
-        if sig == self._pack_sig:
-            return self._pack_text
-        lines, used = party_pack(ctx, self.loc, self.diseases, kind=kind,
-                                 notes=self.disease_notes)
-        self._pack_sig = sig
-        self._pack_text = "\n".join(lines)
-        if self._pack_text:
-            print("[知识] 队伍档案：%d 人 / %d 字" % (len(lines), used))
-        return self._pack_text
+            return
+        changes = party_diff(self._ctx_prev, ctx, self.loc, self.diseases)
+        if changes:
+            self.pending_changes.extend(changes)
+            for c in changes:
+                print("[队伍] " + c)
+        self._ctx_prev = {p["guid"]: dict(p) for p in ctx}
 
     def take_changes(self):
         """取走这一场要附带的变化（取完就清空，避免反复播报）。"""
@@ -976,8 +943,7 @@ class Scribe:
             "final_round": bool(force),
             "enemies": self.living_enemies(),
             "enemy_ids": classes,
-            "enemy_kb": bool(classes),
-            # 玩家手写的敌人设定：按 id / 同族 / 显示名三级取
+            # 玩家手写的敌人设定：按 id / 显示名两级取
             "enemy_docs": self.enemy_docs(classes),
             "corpses": self.corpse_note(),
             "party": self.party_names(),
@@ -1861,17 +1827,3 @@ class Scribe:
                     "desc": self.loc.town_event_desc(eid) or ""}
         except Exception:
             return {}
-
-    def campaign_info(self):
-        """从解码后的 campaign_log 里取这一趟的战果（第一个结算界面）。"""
-        if not getattr(self, "campaign", None):
-            return {}
-        try:
-            self.campaign.refresh(force=True)     # 结算这一下必须是最新存档
-        except Exception:
-            pass
-        rec = self.campaign.latest_quest()
-        return rec or {}
-
-
-

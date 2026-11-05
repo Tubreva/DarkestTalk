@@ -214,8 +214,7 @@ except Exception:
     DEFAULT_STYLE = "你是《暗黑地牢》的旁白。写这一小段现场，3–6句，只写事实清单里的名字。"
     PRESETS = {"旁白机（内置）": DEFAULT_STYLE}
     WORLD_TEMPLATE = "# 世界设定（玩家自填）\n\n在这里写你自己的世界。\n"
-    DEFAULT_USER_TEMPLATE = ("【这一趟的同伴】\n{{同伴}}\n\n"
-                             "【相关背景】\n{{背景}}\n\n"
+    DEFAULT_USER_TEMPLATE = ("【相关背景｜补充设定知识】\n{{背景}}\n\n"
                              "【这一趟里刚发生的变化】\n{{变化}}\n\n"
                              "只写这一段旁白。")
 

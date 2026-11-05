@@ -20,10 +20,12 @@ import loc2
 from dts_core import *      # noqa: F401,F403
 
 # ------------------------------------------------------------------ 知识匹配
-def knowledge_block(sc, loc, budget=400, use_trinkets=True, only=None):
-    """只把本场景真正出现过的条目摘出来，硬性限制总字数。
+def knowledge_block(sc, loc, budget=400):
+    """队伍此刻的状态说明（崩溃、折磨这类），硬性限制总字数。
 
-    刻意不做的：职业技能表、敌人图鉴、整本物品库 —— 那些塞进去只会污染文风。
+    怪癖、疾病、饰品已经由卡尾的【玩家队伍角色】逐条给全（都带说明），
+    这里不再重复一遍；只补"这个人现在是什么状态、这意味着什么"。
+    刻意不做的：职业技能表、敌人图鉴、整本物品库 —— 只会污染文风。
     """
     lines, used, seen = [], 0, set()
 
@@ -53,138 +55,9 @@ def knowledge_block(sc, loc, budget=400, use_trinkets=True, only=None):
             d = loc.affliction_desc(aid)
             if d and not mechanical(d):
                 add("%s 的状态「%s」：%s" % (p["name"], loc.affliction(aid), d[:44]))
-        if only is None or "quirk" in only:
-            for qid in (p.get("quirk_ids") or []):
-                d = loc.quirk_desc(qid)
-                if d and not mechanical(d):
-                    add("「%s」：%s" % (loc.quirk(qid), d[:36]))
-        # 饰品是静态装备：战斗里只在第一回合报，其他场景每次都报（本来就不频繁）
-        if (only is None or "trinket" in only) and use_trinkets and \
-                (sc.get("kind") != "combat_round" or sc.get("round_from") == 1):
-            for tid in (p.get("trinket_ids") or []):
-                name = loc.trinket(tid)
-                # 纯数值词条（+15精准、-33%疾病抗性）一律不进 prompt：
-                # 硬约束里写着"不写游戏术语、不复述统计"，喂进去只会被抄成战报。
-                eff = [e for e in (loc.trinket_effects(tid) or [])
-                       if e and not mechanical(e)]
-                if eff:
-                    add("饰品「%s」：%s" % (name, "、".join(eff)))
-                    continue
-                d = loc.trinket_tip(tid)
-                if d and not mechanical(d):
-                    add("饰品「%s」：%s" % (name, clean_markup(d)[:44]))
-                else:
-                    add("饰品「%s」" % name)      # 只剩名字，也够模型认出是什么口气
     return lines
 
 
-def _is_mechanical(t):
-    """纯数值说明（+20% 腐蚀、免疫诅咒…）——这类不进 prompt。"""
-    if not t:
-        return True
-    if re.search(r"[+-]\s*\d", t) or "%" in t:
-        return True
-    return any(w in t for w in ("免疫", "几率", "伤害", "抗性", "速度", "最大生命",
-                                "属性", "提升", "降低"))
-
-
-def party_pack(ctx, loc, diseases=(), kind="", notes=None):
-    """这一趟出击的几个人：姓名、职业介绍、全部怪癖、疾病、随身装备。
-
-    数据分三类，更新频率完全不同，所以这里是"每次现算"，而不是进场时拍一张照片：
-
-      职业      永远不会变 —— 用来查游戏自带的职业介绍
-      名字      可以在游戏里改 —— 每次现取
-      饰品/怪癖/疾病  会变（换装、获得、治愈） —— 每次现取
-
-    这里**不做字数截断**。一局地牢很长，队伍状态在大多数回合里是不变的，
-    真正变化的是事实卡；把四个人的来路写全，比每次省两百字更有价值。
-    想关掉整段就设 knowledge_on / party_pack_on = false。
-
-    调用方（Scribe.party_pack_text）保证 ctx 来自最新的名册。
-    """
-    people = [p for p in (ctx or []) if p.get("name")]
-    if not people:
-        return [], 0
-
-    lines, total = [], 0
-
-    for p in people:
-        cname = p.get("class") or ""
-        intro = loc.class_intro(p.get("class_id") or "", kind)
-        # 介绍原文通常以职业名开头（「狼女可谓是百战余生…」）。这时名字后面
-        # 就不再挂（狼女），否则读起来是「御影（狼女）：狼女可谓是…」。
-        if cname and intro.startswith(cname) and p["name"] != cname:
-            head = p["name"]
-        else:
-            head = p["name"] + (("（%s）" % cname) if cname and cname != p["name"] else "")
-        bits = []
-        if p.get("fallen"):
-            bits.insert(0, "已阵亡（这一趟里不会再行动、不会再说话）")
-        if intro:
-            bits.append(intro)
-
-        ill, quirks = [], []
-        for qid in (p.get("quirk_ids") or []):
-            name = loc.quirk(qid)
-            if qid in diseases:
-                ill.append((qid, name))
-                continue
-            # 怪癖全收：哪怕本地化里没有描述，名字本身就够用（「风湿病」「淫纹：色欲」）。
-            # 只有纯数值描述（+15精准、-33%疾病抗性）不带进来，它会和
-            # 「不复述统计」的硬约束打架。题材不做任何筛检。
-            d = clean_markup(loc.quirk_desc(qid) or "")
-            if d and _is_mechanical(d):
-                d = ""
-            quirks.append("%s「%s」" % (name, d) if d else name)
-        if ill:
-            # "病：哥布林族" 这种写法会被模型当成"正在和哥布林打交道"，
-            # 于是走廊里凭空打起来。写成"健康状态：患病「…」"才不会被误读成阵营。
-            # 说明正文来自世界知识（knowledge/diseases.md + 玩家覆盖层），
-            # 那边怎么写就怎么搬进来，程序不再拆"说明/效果"重拼 ——
-            # 以前用 diseases.json，玩家改过的文字永远进不了 prompt。
-            notes = notes or {}
-            parts = []
-            for qid, nm in ill:
-                note = notes.get(qid) or {}
-                body = (note.get("body") or "").strip()
-                if body:
-                    text = "；".join(ln.strip() for ln in body.splitlines()
-                                    if ln.strip())
-                    parts.append("「%s」（%s）" % (nm, text))
-                    continue
-                words = []
-                desc = (note.get("desc") or "").strip()
-                if desc:
-                    if len(desc) > 80:      # 有的 mod 介绍是一整段，截到一句话的量
-                        desc = desc[:80].rstrip() + "…"
-                    # 句末标点去掉再和效果拼，否则会出现「提高。；疾病抗性 -75%」
-                    words.append(desc.rstrip("。．.!！?？;；,，"))
-                elif note.get("tip"):
-                    # tip 是游戏里的「患病(血友病)」这种写法，去掉外壳只留病名
-                    t = note["tip"].strip()
-                    if t.startswith("患病(") and t.endswith(")"):
-                        t = t[len("患病("):-1]
-                    words.append(t)
-                eff = (note.get("effects") or [])[:4]
-                if eff:
-                    words.append("、".join(eff))
-                tag = "；".join(w for w in words if w)
-                parts.append("「%s」%s" % (nm, ("（疾病：%s）" % tag) if tag else ""))
-            bits.append("健康状态：患病" + "".join(parts))
-        if quirks:
-            bits.append("怪癖：" + "、".join(quirks))
-
-        tri = [loc.trinket(t) for t in (p.get("trinket_ids") or []) if t]
-        if tri:
-            bits.append("随身装备：" + "、".join(tri))
-
-        body = "｜".join(bits)
-        line = head + "：" + body if body else head
-        lines.append(line)
-        total += len(line)
-
-    return lines, total
 
 
 def party_diff(prev, ctx, loc, diseases=()):
@@ -370,7 +243,6 @@ def raid_notes(data, loc=None, heroes=None):
       torchlight                                    火把亮度 0–100（float 位模式）
       battle.round                                  第几回合
       raid_instance                                 这一趟的任务（类型/地牢/难度/长度）
-      party.inventory                               背包里还剩什么
     """
     if not isinstance(data, dict):
         return {}
@@ -460,34 +332,10 @@ def raid_notes(data, loc=None, heroes=None):
     torch = _as_float(data.get("torchlight"))
     if torch is not None and -1 < torch <= 100.0:
         out["torch"] = int(round(torch))
-    # 背包：食物/铲子这些还剩多少（名字走本地化，补给品的键是 supply<id>）
-    try:
-        items = ((data.get("party") or {}).get("inventory") or {}).get("items") or {}
-        bagd = {}
-        for v in items.values():
-            if not isinstance(v, dict):
-                continue
-            n = v.get("amount") or 0
-            if not n:
-                continue
-            iid = (v.get("id") or "").strip()
-            if not iid:
-                nm = "食物" if v.get("type") == "provision" else "补给"
-            else:
-                nm = (loc.item(iid) if loc else "") or iid
-                if nm == iid and loc:
-                    alt = loc.item("supply" + iid)
-                    if alt and alt != "supply" + iid:
-                        nm = alt           # shovel → supplyshovel → 铲子
-            bagd[nm] = bagd.get(nm, 0) + n   # 同名的几堆合并
-        if bagd:
-            out["bag"] = ["%s×%d" % (k, v) for k, v in bagd.items()][:8]
-    except Exception:
-        pass
     return out
 
 
-def fight_rosters(sc, loc, with_foes=True):
+def fight_rosters(sc, loc, with_foes=True, trinket_effects=True):
     """卡尾的名单：【玩家队伍角色】每个场景都给，【敌方】只在战斗里给。
 
     为什么每拍都重发：模型只看这一张卡。漏一次，它就当这个人/这个敌人没有那些设定
@@ -518,6 +366,10 @@ def fight_rosters(sc, loc, with_foes=True):
             body = ((getattr(loc, "trinket_doc", {}) or {}).get(tid) or "").strip()
             if body:
                 bits.append("%s（%s）" % (nm, flat(body, 160)))
+                continue
+            # 设置台「饰品名」关掉时只给名字：+15精准这类数值喂进去会被抄成战报
+            if not trinket_effects:
+                bits.append(nm)
                 continue
             eff = [e for e in (loc.trinket_effects(tid) or []) if e]
             bits.append("%s（%s）" % (nm, "、".join(eff[:3])) if eff else nm)
@@ -597,7 +449,7 @@ def fight_rosters(sc, loc, with_foes=True):
     return [""] + out
 
 
-def _scene_body(sc, loc, lean=False):
+def _scene_body(sc, loc):
     tag = _quest_tag(sc)
     meta = _quest_meta(sc)
 
@@ -769,13 +621,6 @@ def _scene_body(sc, loc, lean=False):
         if eff:
             lines.append("这一拍里发生的事（只在这一拍有效，下一拍不再提）：")
             lines += eff
-
-        # 队伍状态与背包：以前这里每人只写前 3 个怪癖、饰品只在第 1 回合报，
-        # 现在统一挪到卡尾的【玩家队伍角色】，全量列、每拍都列（见 fight_rosters）
-        if not lean:
-            rlb = sc.get("raid_live") or {}
-            if rlb.get("bag"):
-                lines.append("背包：" + "、".join(rlb["bag"]))
         return "\n".join(lines)
 
     if sc["kind"] == "map_area":
@@ -934,9 +779,7 @@ def _scene_body(sc, loc, lean=False):
     return json.dumps(sc, ensure_ascii=False)
 
 
-
-
-def scene_to_facts(sc, loc, lean=False):
+def scene_to_facts(sc, loc, cfg=None):
     """事实卡 + 卡尾名单。
 
     名单不再只挂在战斗分支上：出场、走廊、战斗、扎营、结算、回城都要看到
@@ -944,8 +787,10 @@ def scene_to_facts(sc, loc, lean=False):
     否则模型写回城那段时会把四个人的性格和装备忘干净。
     敌方只在战斗里给（非战斗给敌人设定，模型就会凭空写出交手）。
     """
-    body = _scene_body(sc, loc, lean)
-    rosters = fight_rosters(sc, loc, with_foes=(sc.get("kind") == "combat_round"))
+    body = _scene_body(sc, loc)
+    rosters = fight_rosters(sc, loc,
+                            with_foes=(sc.get("kind") == "combat_round"),
+                            trinket_effects=bool((cfg or {}).get("trinket_effects_on", True)))
     if rosters:
         body += "\n" + "\n".join(rosters)
     return body

@@ -236,30 +236,12 @@ def content(win, w, h):
     return fr
 
 
-def paint_plate(win, w, h):
-    """给一个 Toplevel 铺上 DD 面板底，返回画布（自动压在最底层）。"""
-    cv = tk.Canvas(win, width=w, height=h, bd=0, highlightthickness=0, bg=BG)
-    cv.place(x=0, y=0, width=w, height=h)
-    plate(cv, w, h)
-    cv.tk.call("lower", cv._w)      # Canvas.lower 是 tag_lower，别用错
-    return cv
-
-
 def raise_win(w):
     """Canvas 的 .lift() 是 tag_raise，抬窗口得直接喊 Tcl 的 raise。"""
     try:
         w.tk.call("raise", w._w)
     except Exception:
         pass
-
-
-def hairline(win, x, y, w, color=GOLD_DK):
-    """一条横向分隔线：中间金、两边淡出（用三段线模拟）。"""
-    mid = max(1, int(w * 0.22))
-    tk.Frame(win, bg=_lerp(BG, color, 0.25), height=1).place(x=x, y=y, width=mid)
-    tk.Frame(win, bg=color, height=1).place(x=x + mid, y=y, width=max(1, w - 2 * mid))
-    tk.Frame(win, bg=_lerp(BG, color, 0.25), height=1).place(
-        x=x + w - mid, y=y, width=mid)
 
 
 def header(win, x, y, text, width=0, fg=GOLD):
@@ -625,18 +607,3 @@ def shell(win, title, on_close=None, w=None, h=None):
 
 
 # ---------------------------------------------------------------- 复选框 / 开关
-def switch(win, x, y, on=True, size_h=24):
-    """DD 式开关：开着是深红金边小牌，关着是暗灰。返回 (widget, 当前状态 list)。"""
-    state = [bool(on)]
-    b = Btn(win, "● 开" if on else "○ 关", None, 62, size_h,
-            "red" if on else "plate", 9)
-    b.place(x=x, y=y, width=62, height=size_h)
-
-    def flip():
-        state[0] = not state[0]
-        b._text = "● 开" if state[0] else "○ 关"
-        b._kind = "red" if state[0] else "plate"
-        b.redraw()
-
-    b._cmd = flip
-    return b, state

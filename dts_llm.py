@@ -41,7 +41,7 @@ except Exception:
 
 
 def _fill_template(tpl, values):
-    """把 {{同伴}} 这类占位符换成数据；没有数据的块连标题一起撤掉。
+    """把 {{背景}} 这类占位符换成数据；没有数据的块连标题一起撤掉。
 
     注意要按**模板里实际出现的**占位符来遍历：没有数据时 values 里根本没有这个键，
     只遍历 values 会留下 {{背景}} 这种原文。
@@ -66,7 +66,7 @@ def _fill_template(tpl, values):
     return out
 
 
-def build_prompt(sc, loc, cfg, pack="", bible=None, changes=(), recap=""):
+def build_prompt(sc, loc, cfg, bible=None, changes=(), recap=""):
     """system 只放"规则"（文风、世界观）；队伍状态与事实放 user。
 
     这样分工的理由：system 是给模型看的规矩，越稳定越好；队伍里谁戴着什么、
@@ -84,31 +84,29 @@ def build_prompt(sc, loc, cfg, pack="", bible=None, changes=(), recap=""):
     if wb and cfg.get("world_bible_on", True):
         sys_p += "\n\n【世界设定（玩家提供，优先级最高）】\n" + wb
 
-    user = "刚刚发生（唯一事实来源）：\n" + scene_to_facts(sc, loc, lean=bool(pack))
+    # 队伍里每个人的职业/怪癖/装备由事实卡尾的【玩家队伍角色】全量给出，
+    # user 段不再单独插一份"队伍档案"（那份与卡尾重复，已删）。
+    user = "刚刚发生（唯一事实来源）：\n" + scene_to_facts(sc, loc, cfg)
 
     # 前情：模型自己前几段写出来的原文（压缩过）。位置放在事实卡之后、
-    # 队伍档案之前——它是"接着刚才那段往下写"的锚，不是新的事实。
+    # 队伍状态之前——它是"接着刚才那段往下写"的锚，不是新的事实。
     if recap:
         user += ("\n\n【前情（你自己前几段写的旁白，只用来接上，不要复述）】\n"
                  + recap
                  + "\n（接着往下写：不要重复前情里的句子和情节）")
 
     blocks = {}
-    if pack and cfg.get("knowledge_on", True):
-        blocks["同伴"] = pack
     if changes:
         blocks["变化"] = "\n· ".join(changes[:8])
 
     if cfg.get("knowledge_on", True):
-        # 有了队伍档案，每场只补"当下状态"，怪癖和饰品不再重复发
-        kb = knowledge_block(sc, loc, int(cfg.get("knowledge_budget", 400)),
-                             bool(cfg.get("trinket_effects_on", True)),
-                             only=("affliction",) if pack else None)
+        # 只补"当下状态"（崩溃/折磨）；怪癖与饰品在卡尾已经列全，不再重复发
+        kb = knowledge_block(sc, loc, int(cfg.get("knowledge_budget", 400)))
         if kb:
             blocks["背景"] = "\n".join(kb)
 
     # user 段的说明文字与结尾那句都由玩家写（见 prompts.DEFAULT_USER_TEMPLATE）。
-    # {{同伴}} / {{背景}} / {{变化}} 是数据插入点；某块没有数据时，
+    # {{背景}} / {{变化}} 是数据插入点；某块没有数据时，
     # 连同它上面那行【…】标题一起消失，不留空标题。
     tpl = _resolve_user_tpl(cfg)
     body = _fill_template(tpl, blocks)
