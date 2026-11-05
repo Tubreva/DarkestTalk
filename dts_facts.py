@@ -487,14 +487,15 @@ def raid_notes(data, loc=None, heroes=None):
     return out
 
 
-def fight_rosters(sc, loc):
-    """卡尾的两方名单：我方逐人（特性/装备/疾病），敌方逐怪（介绍）。
+def fight_rosters(sc, loc, with_foes=True):
+    """卡尾的名单：【玩家队伍角色】每个场景都给，【敌方】只在战斗里给。
 
     为什么每拍都重发：模型只看这一张卡。漏一次，它就当这个人/这个敌人没有那些设定
     ——「上一拍还有、下一拍就没了」的观感就是这么来的。玩家明确要求每回合都给。
 
-    格式上刻意让两边对应：都是「· 名字（身份）｜…」一行的写法，敌方后面接的是
-    玩家在「世界知识」里写的介绍（没写过就用自动技能表）。
+    队伍段里每个人一行：名字：职业 - 职业介绍 - 怪癖（带说明）- 装备饰品（带说明）
+    ｜血量、压力。职业介绍（公会界面那段，如「幻术的本质是欺骗…」）以前在
+    user 模板里另起一段【玩家队伍角色】重复发，已经并到这里，模板里那段撤掉了。
     """
     out = []
 
@@ -524,10 +525,16 @@ def fight_rosters(sc, loc):
 
     party = sc.get("ctx") or []
     if party:
-        out.append("【我方】")
+        out.append("【玩家队伍角色】")
         for p in party:
             # 玩家定的形式：角色职业 - 怪癖（带说明） - 装备饰品（说明优先手写）
             seg = []
+            # 职业介绍：公会界面那段原文。名字已写在行首，正文以职业名开头时
+            # 不再重复挂一个（职业）
+            intro = flat(loc.class_intro(p.get("class_id") or "", "")
+                         or loc.class_intro(p.get("class") or "", ""), 300)
+            if intro:
+                seg.append(intro)
             dids = set(p.get("disease_ids") or ())
             # 疾病在名册里也是怪癖 id：这里剔掉，免得同一件事既算特性又算疾病。
             # 同名去重（mod 里同一个怪癖可能挂两条 id，读起来像"神之子、神之子"）
@@ -565,6 +572,8 @@ def fight_rosters(sc, loc):
     foes, shown = [], set()
     docs = sc.get("enemy_docs") or {}
     for cid in (sc.get("enemy_ids") or []):
+        if not with_foes:
+            break                    # 非战斗：敌方段整段不出现
         nm = safe_name(loc.monster(cid) or cid)
         body = (docs.get(cid) or "").strip()
         if body:
@@ -582,11 +591,13 @@ def fight_rosters(sc, loc):
     if not out:
         return []
     out.append("（以上是双方此刻的设定，只作参考；这一拍谁出了手、谁倒下，"
-               "以上面的回合记录为准）")
+               "以上面的回合记录为准）" if foes else
+               "（以上是队伍此刻的设定，只作参考；这一拍谁出了手、谁倒下，"
+               "以上面的记录为准）")
     return [""] + out
 
 
-def scene_to_facts(sc, loc, lean=False):
+def _scene_body(sc, loc, lean=False):
     tag = _quest_tag(sc)
     meta = _quest_meta(sc)
 
@@ -760,13 +771,11 @@ def scene_to_facts(sc, loc, lean=False):
             lines += eff
 
         # 队伍状态与背包：以前这里每人只写前 3 个怪癖、饰品只在第 1 回合报，
-        # 现在统一挪到卡尾的【我方】，全量列、每回合都列（见 fight_rosters）
+        # 现在统一挪到卡尾的【玩家队伍角色】，全量列、每拍都列（见 fight_rosters）
         if not lean:
             rlb = sc.get("raid_live") or {}
             if rlb.get("bag"):
                 lines.append("背包：" + "、".join(rlb["bag"]))
-        # 两方名单放在卡尾：先事实、后参考，模型按顺序读，正文不会被名单打断
-        lines += fight_rosters(sc, loc)
         return "\n".join(lines)
 
     if sc["kind"] == "map_area":
@@ -925,3 +934,18 @@ def scene_to_facts(sc, loc, lean=False):
     return json.dumps(sc, ensure_ascii=False)
 
 
+
+
+def scene_to_facts(sc, loc, lean=False):
+    """事实卡 + 卡尾名单。
+
+    名单不再只挂在战斗分支上：出场、走廊、战斗、扎营、结算、回城都要看到
+    「这是我的队伍、他们各自是什么人」——玩家要的是**每个场景**都带，
+    否则模型写回城那段时会把四个人的性格和装备忘干净。
+    敌方只在战斗里给（非战斗给敌人设定，模型就会凭空写出交手）。
+    """
+    body = _scene_body(sc, loc, lean)
+    rosters = fight_rosters(sc, loc, with_foes=(sc.get("kind") == "combat_round"))
+    if rosters:
+        body += "\n" + "\n".join(rosters)
+    return body

@@ -478,7 +478,7 @@ def main():
             scribe.diseases = _tags
             scribe.disease_notes = _notes
             # 疾病在名册里也是怪癖 id：正文顺手挂进 quirk_doc，
-            # 这样【我方】那一行写成「疾病：沉眠（说明）」而不是只有名字
+            # 这样【玩家队伍角色】那一行写成「疾病：沉眠（说明）」而不是只有名字
             for _tag, _note in _notes.items():
                 _b = (_note.get("body") or "").strip()
                 if _b and _tag not in loc.quirk_doc:
