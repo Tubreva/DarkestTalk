@@ -498,24 +498,35 @@ def fight_rosters(sc, loc):
     """
     out = []
 
+    def flat(s, cap=120):
+        """把词条正文压成一行。游戏原文里全是 \\t 换行，直接塞进卡里会断行。"""
+        s = " ".join((s or "").replace("\t", " ").split())
+        return s[:cap].rstrip("，、； ") if len(s) > cap else s
+
+    def qbit(q, qid):
+        """一个怪癖：名（说明）。说明优先玩家手写，其次游戏自带"""
+        body = ((getattr(loc, "quirk_doc", {}) or {}).get(qid)
+                or loc.quirk_desc(qid) or "")
+        body = flat(body)
+        return "%s（%s）" % (q, body) if body else q
+
     def gear(p):
         bits = []
         for tid, nm in zip(p.get("trinket_ids") or (), p.get("trinkets") or ()):
             # 玩家在「世界知识」里写的饰品正文优先；没写过才用自动效果还原
             body = ((getattr(loc, "trinket_doc", {}) or {}).get(tid) or "").strip()
             if body:
-                bits.append("%s（%s）" % (nm, "；".join(
-                    x.strip() for x in body.splitlines() if x.strip())))
+                bits.append("%s（%s）" % (nm, flat(body, 160)))
                 continue
             eff = [e for e in (loc.trinket_effects(tid) or []) if e]
-            bits.append("%s（%s）" % (nm, "、".join(eff[:2])) if eff else nm)
+            bits.append("%s（%s）" % (nm, "、".join(eff[:3])) if eff else nm)
         return bits
 
     party = sc.get("ctx") or []
     if party:
         out.append("【我方】")
         for p in party:
-            # 玩家定的形式：角色职业-怪癖-装备饰品，一条链下来
+            # 玩家定的形式：角色职业 - 怪癖（带说明） - 装备饰品（说明优先手写）
             seg = []
             dids = set(p.get("disease_ids") or ())
             # 疾病在名册里也是怪癖 id：这里剔掉，免得同一件事既算特性又算疾病。
@@ -525,11 +536,14 @@ def fight_rosters(sc, loc):
                 if qid in dids or not q or q in seen_q:
                     continue
                 seen_q.add(q)
-                qs.append(q)
+                qs.append(qbit(q, qid))
             if qs:
                 seg.append("怪癖：" + "、".join(qs))
             if p.get("diseases"):
-                seg.append("疾病：" + "、".join(p["diseases"]))
+                # 疾病同理：名（说明），说明同样优先玩家手写
+                ds = [qbit(d, did) for d, did in zip(p.get("diseases") or (),
+                                                     p.get("disease_ids") or ())]
+                seg.append("疾病：" + "、".join(ds))
             eq = gear(p)
             if eq:
                 seg.append("装备饰品：" + "、".join(eq))

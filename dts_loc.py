@@ -70,6 +70,10 @@ class Loc:
         # 没写过的饰品照旧走 trinkets.json 的自动效果还原
         self.trinket_title = {}
         self.trinket_doc = {}
+        # 怪癖/疾病的玩家手写条目同源（knowledge_overrides.json 的 quirks:<id>
+        # 与 diseases:<id>）：title → 显示名，body → 说明。由 dd_scribe 启动时装入
+        self.quirk_title = {}
+        self.quirk_doc = {}
         ovp = os.path.join(os.path.dirname(path), "overrides.json") if path else ""
         if ovp and os.path.exists(ovp):
             try:
@@ -228,7 +232,8 @@ class Loc:
         return self.pick("str_affliction_description_" + aid) or ""
 
     def quirk(self, qid):
-        return self.ov_name(qid) or self.pick("str_quirk_name_" + qid) or qid
+        return (self.quirk_title.get(qid) or self.ov_name(qid)
+                or self.pick("str_quirk_name_" + qid) or qid)
 
     def quirk_desc(self, qid):
         return self.pick("str_quirk_description_" + qid) or ""

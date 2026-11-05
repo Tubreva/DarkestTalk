@@ -437,6 +437,28 @@ def main():
     except Exception:
         traceback.print_exc()
 
+    # 怪癖说明走世界知识：quirks:<id> 的 title 当显示名、body 当说明。
+    # 以前卡里只写怪癖名字，模型不知道"莫测思维"是什么——玩家写了也没处生效。
+    _qk = 0
+    try:
+        import knowledge as KB
+        for _k, _v in (KB.load_overrides(args.pack) or {}).items():
+            _k = str(_k)
+            if not _k.startswith("quirks:") or not isinstance(_v, dict):
+                continue
+            _qid = _k[len("quirks:"):]
+            _body = (_v.get("body") or "").strip()
+            _title = (_v.get("title") or "").strip()
+            if _title and _title != "（未译）":
+                loc.quirk_title[_qid] = _title
+            if _body:
+                loc.quirk_doc[_qid] = _body
+                _qk += 1
+        if _qk:
+            print("[怪癖] 世界知识 %d 条（玩家手写，会顶掉游戏原文）" % _qk)
+    except Exception:
+        traceback.print_exc()
+
     # 疾病说明走世界知识：knowledge/diseases.md 叠上 knowledge_overrides.json。
     # 以前这里读的是 diseases.json（自动生成的那份），玩家在「世界知识」里改过的
     # 正文根本用不上 —— 改了也不生效，prompt 里永远是扫描出来的原话。
@@ -455,6 +477,12 @@ def main():
         if _tags:
             scribe.diseases = _tags
             scribe.disease_notes = _notes
+            # 疾病在名册里也是怪癖 id：正文顺手挂进 quirk_doc，
+            # 这样【我方】那一行写成「疾病：沉眠（说明）」而不是只有名字
+            for _tag, _note in _notes.items():
+                _b = (_note.get("body") or "").strip()
+                if _b and _tag not in loc.quirk_doc:
+                    loc.quirk_doc[_tag] = _b
             _dis_ok = True
             print("[疾病] 世界知识 %d 条（含玩家编辑）" % len(_tags))
     except Exception:
