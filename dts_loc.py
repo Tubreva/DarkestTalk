@@ -65,6 +65,11 @@ class Loc:
                     except Exception:
                         setattr(self, attr, {})
         self.ov = {}
+        # 饰品的玩家手写条目（knowledge_overrides.json 的 trinkets:<id>）：
+        # title → 界面显示名，body → 装备介绍。由 dd_scribe 启动时装进来；
+        # 没写过的饰品照旧走 trinkets.json 的自动效果还原
+        self.trinket_title = {}
+        self.trinket_doc = {}
         ovp = os.path.join(os.path.dirname(path), "overrides.json") if path else ""
         if ovp and os.path.exists(ovp):
             try:
@@ -322,6 +327,10 @@ class Loc:
         本体是 str_inventory_title_<id>，两种都要试。"""
         if not tid:
             return ""
+        # 玩家在「世界知识」里写的名字优先（mod 饰品常常整串未译）
+        t = self.trinket_title.get(tid)
+        if t:
+            return t
         ov = self.ov_name(tid)
         if ov:
             return ov

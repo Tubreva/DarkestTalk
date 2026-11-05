@@ -501,6 +501,12 @@ def fight_rosters(sc, loc):
     def gear(p):
         bits = []
         for tid, nm in zip(p.get("trinket_ids") or (), p.get("trinkets") or ()):
+            # 玩家在「世界知识」里写的饰品正文优先；没写过才用自动效果还原
+            body = ((getattr(loc, "trinket_doc", {}) or {}).get(tid) or "").strip()
+            if body:
+                bits.append("%s（%s）" % (nm, "；".join(
+                    x.strip() for x in body.splitlines() if x.strip())))
+                continue
             eff = [e for e in (loc.trinket_effects(tid) or []) if e]
             bits.append("%s（%s）" % (nm, "、".join(eff[:2])) if eff else nm)
         return bits
@@ -509,11 +515,8 @@ def fight_rosters(sc, loc):
     if party:
         out.append("【我方】")
         for p in party:
+            # 玩家定的形式：角色职业-怪癖-装备饰品，一条链下来
             seg = []
-            if p.get("hp") is not None:
-                seg.append("血量 %d" % round(p["hp"]))
-            if p.get("stress") is not None:
-                seg.append("压力 %d" % round(p["stress"]))
             dids = set(p.get("disease_ids") or ())
             # 疾病在名册里也是怪癖 id：这里剔掉，免得同一件事既算特性又算疾病。
             # 同名去重（mod 里同一个怪癖可能挂两条 id，读起来像"神之子、神之子"）
@@ -524,19 +527,27 @@ def fight_rosters(sc, loc):
                 seen_q.add(q)
                 qs.append(q)
             if qs:
-                seg.append("特性：" + "、".join(qs))
+                seg.append("怪癖：" + "、".join(qs))
             if p.get("diseases"):
                 seg.append("疾病：" + "、".join(p["diseases"]))
             eq = gear(p)
             if eq:
-                seg.append("装备：" + "、".join(eq))
+                seg.append("装备饰品：" + "、".join(eq))
+            tail = []
+            if p.get("hp") is not None:
+                tail.append("血量 %d" % round(p["hp"]))
+            if p.get("stress") is not None:
+                tail.append("压力 %d" % round(p["stress"]))
             if p.get("affliction"):
-                seg.append("已陷入" + p["affliction"])
+                tail.append("已陷入" + p["affliction"])
             if p.get("fallen"):
-                seg.append("已倒下")
-            out.append("· %s（%s）｜%s"
-                       % (p.get("name") or "", p.get("class") or "",
-                          "｜".join(seg) if seg else "无特别之处"))
+                tail.append("已倒下")
+            line = "· %s：%s" % (p.get("name") or "", p.get("class") or "")
+            if seg:
+                line += " - " + " - ".join(seg)
+            if tail:
+                line += "｜" + "、".join(tail)
+            out.append(line)
     foes, shown = [], set()
     docs = sc.get("enemy_docs") or {}
     for cid in (sc.get("enemy_ids") or []):

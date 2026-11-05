@@ -415,6 +415,28 @@ def main():
     except Exception:
         traceback.print_exc()
 
+    # 饰品说明走世界知识：trinkets:<id> 的 title 当显示名、body 当装备介绍。
+    # 以前 gear() 只拼自动效果（+20%精准 之类），玩家手写的正文根本进不了 prompt。
+    _trk = 0
+    try:
+        import knowledge as KB
+        for _k, _v in (KB.load_overrides(args.pack) or {}).items():
+            _k = str(_k)
+            if not _k.startswith("trinkets:") or not isinstance(_v, dict):
+                continue
+            _tid = _k[len("trinkets:"):]
+            _body = (_v.get("body") or "").strip()
+            _title = (_v.get("title") or "").strip()
+            if _title and _title != "（未译）":
+                loc.trinket_title[_tid] = _title
+            if _body:
+                loc.trinket_doc[_tid] = _body
+                _trk += 1
+        if _trk:
+            print("[饰品] 世界知识 %d 条（玩家手写，顶掉自动效果表）" % _trk)
+    except Exception:
+        traceback.print_exc()
+
     # 疾病说明走世界知识：knowledge/diseases.md 叠上 knowledge_overrides.json。
     # 以前这里读的是 diseases.json（自动生成的那份），玩家在「世界知识」里改过的
     # 正文根本用不上 —— 改了也不生效，prompt 里永远是扫描出来的原话。
