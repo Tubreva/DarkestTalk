@@ -745,8 +745,8 @@ class OverlayPages:
         sect(24, 16, "① 开关")
         st_know = toggle(24, 44, "相关背景（队伍档案）", "knowledge_on", True,
                          "关掉后只发事实卡")
-        st_tri = toggle(24, 92, "饰品名", "trinket_effects_on", True,
-                        "只给名字；+15精准这类数值不发（会写成战报）")
+        st_tri = toggle(24, 92, "饰品效果", "trinket_effects_on", True,
+                        "关掉后只列饰品名；+15精准这类数值不发（会写成战报）")
         st_wb = toggle(24, 140, "世界观补充", "world_bible_on", True,
                        "内容点下面「世界观」写；这里只开关")
         st_curio = toggle(24, 188, "奇物互动", "curio_on", True,
