@@ -1603,7 +1603,7 @@ class Scribe:
             if r == -579125384:                       # 升级
                 items.append("%s 升到 %s 级" % (v.get("name"),
                                                 v.get("level")))
-            elif r == -317933210:                     # 建筑活动（多为治疗/消遣）
+            elif r in (-317933210, 1498671634):       # 建筑活动：治好怪癖（疗养院）
                 act = self._clean_id(v.get("activity_id")) or ""
                 bld = self.building_name(v.get("building_id"))
                 hero = v.get("hero_name")
@@ -1617,8 +1617,53 @@ class Scribe:
                     room = self.loc.rev_lookup(act, "town_activity_name_") if act else ""
                     items.append("%s：%s 在%s待了一周"
                                  % (bld, hero, room or "那里"))
-            elif r == -37270005:                      # 建筑升级
-                items.append("%s 完成了升级" % self.building_name(v.get("id")))
+            elif r == 1935900108:                     # 建筑活动：治好一组疾病
+                bld = self.building_name(v.get("building_id"))
+                names = [self.loc.quirk(q) or q
+                         for q in (v.get("quirk_group") or [])]
+                if names:
+                    items.append("%s：%s 治好了疾病「%s」"
+                                 % (bld, v.get("hero_name"), "」「".join(names)))
+            elif r in (-1303376741, 372843624):       # 建筑活动：纾解压力（修道院/酒馆）
+                bld = self.building_name(v.get("building_id"))
+                act = self._clean_id(v.get("activity_id")) or ""
+                room = self.loc.rev_lookup(act, "town_activity_name_") if act else ""
+                seg = "%s：%s 在%s待了一周" % (bld, v.get("hero_name"), room or "那里")
+                # stress 是存进 int 的 IEEE 浮点（大端），不是压力值本身
+                bits = v.get("stress")
+                if isinstance(bits, int):
+                    try:
+                        seg += "，压力降到 %d" % round(struct.unpack(
+                            ">f", struct.pack(">I", bits & 0xFFFFFFFF))[0])
+                    except Exception:
+                        pass
+                aid = str(v.get("affliction_id") or "")
+                aff = self.loc.affliction(aid) if aid else ""
+                if aff and aff != aid:      # mod 的崩溃没有词条，别把裸 id 打给模型
+                    seg += "，走出了「%s」" % aff
+                items.append(seg)
+            elif r == -1613597978:                    # 建筑活动：换来一个新特性
+                bld = self.building_name(v.get("building_id"))
+                act = self._clean_id(v.get("activity_id")) or ""
+                room = self.loc.rev_lookup(act, "town_activity_name_") if act else ""
+                qid = v.get("quirk_name")
+                seg = "%s：%s 在%s待了一周" % (bld, v.get("hero_name"), room or "那里")
+                if qid and qid not in ("none", "###none"):
+                    seg += "，状态好了不少（获得特性「%s」）" % (self.loc.quirk(qid) or qid)
+                items.append(seg)
+            elif r == -37270005:                      # 建筑升级（trees 里是升了哪几项）
+                bld = self.building_name(v.get("id"))
+                trees = v.get("trees") or {}
+                if not trees:
+                    # unlocked=True、没有树：这是建筑刚开放，不是升级
+                    items.append("%s 开放了" % bld if v.get("unlocked")
+                                 else "%s 在扩建中" % bld)
+                else:
+                    parts = []
+                    for t in trees.values():
+                        tr = str(t.get("tree") or "").replace("###", "").split(".")[-1]
+                        parts.append("%s→%s级" % (tr, t.get("level") or "?"))
+                    items.append("%s 完成了升级（%s）" % (bld, "、".join(parts)))
             elif r == 1114009654:                     # 地牢解锁
                 dn = self.loc.pick("dungeon_name_" + str(self._clean_id(v.get("dungeon_id"))))
                 if dn:
@@ -1627,17 +1672,25 @@ class Scribe:
                 eid = self._clean_id(v.get("town_event_result_id"))
                 title = self.loc.town_event_title(eid) if eid else ""
                 if title:
-                    items.append("镇上传开一件事：%s" % title)
+                    # 只有标题模型不知道发生了什么；把介绍也带上
+                    line = "镇上传开一件事：%s" % title
+                    desc = (self.loc.town_event_desc(eid) or "").strip()
+                    if desc:
+                        desc = re.sub(r"\s+", " ", desc)[:150]
+                        line += "——" + desc
+                    items.append(line)
         # 去重保序
         out = []
         for it in items:
             if it and it not in out:
                 out.append(it)
-        # 复活只是这一周镇上的事之一：接在所有镇上事件的后面
+        # 复活只是这一周镇上的事之一：接在所有镇上事件的后面。
+        # 上限 12 是按"疗养院一种活动"的年代定的，现在修道院/酒馆/升级都进来了，
+        # 15 条记录的周能出 14 行——太短会把修道院又截没了。
         if rev:
-            out = [x for x in out if x not in rev][:max(0, 12 - len(rev))] + rev
+            out = [x for x in out if x not in rev][:max(0, 20 - len(rev))] + rev
             return out
-        return out[:12]
+        return out[:20]
 
     def _take_revived(self):
         """取走待播报的复活名单（一次性，取完就清空）。"""
