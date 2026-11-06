@@ -18,7 +18,7 @@ from datetime import datetime
 import loc2
 
 
-__all__ = ['decode_save', 'first', 'is_corpse', 'safe_name', '_txt', '_nice_id_name', 'clean_markup', 'fix_mojibake', 'load_json_tolerant', '_clip_recap', '_as_float', 'strip_markdown', 'RE_TS', 'RE_STATE', 'RE_ACTOR', 'RE_CRIT', 'RE_NARR', 'RE_RERANK', 'RE_LOOT', 'RE_CHANCE', 'RE_ROLL', 'RE_AREA', 'RE_TILE', 'RE_QUEST_REWARD', 'RE_DEATH', 'RE_TRAIT', 'RE_VO', 'VO_DUNGEONS', 'VO_QUESTS', 'NOISE', 'NARR_CN', 'BAD_NAMES', 'CORPSE_WORDS', 'MARKUP_RE', 'PLACEHOLDER_RE', 'STAT_SUB_CN', 'GOAL_CN', 'has_cjk', 'UNNAMED_ENEMY', 'UNNAMED_ENEMY_ONE', 'UNNAMED_ENEMY_MANY']
+__all__ = ['decode_save', 'first', 'is_corpse', 'safe_name', '_txt', '_nice_id_name', 'clean_markup', 'fix_mojibake', 'load_json_tolerant', '_clip_recap', '_as_float', 'strip_markdown', 'RE_TS', 'RE_STATE', 'RE_ACTOR', 'RE_CRIT', 'RE_NARR', 'RE_RERANK', 'RE_LOOT', 'RE_CHANCE', 'RE_ROLL', 'RE_AREA', 'RE_TILE', 'RE_QUEST_REWARD', 'RE_DEATH', 'RE_TRAIT', 'RE_VO', 'VO_DUNGEONS', 'VO_QUESTS', 'NOISE', 'NARR_CN', 'BAD_NAMES', 'CORPSE_WORDS', 'ITEM_PREFIXES', 'MARKUP_RE', 'PLACEHOLDER_RE', 'STAT_SUB_CN', 'GOAL_CN', 'has_cjk', 'UNNAMED_ENEMY', 'UNNAMED_ENEMY_ONE', 'UNNAMED_ENEMY_MANY']
 
 # ------------------------------------------------------------------ 存档解码
 try:
@@ -105,6 +105,11 @@ def first(v):
 
 BAD_NAMES = {"nullptr", "None", "null", "", "None_", "###"}
 CORPSE_WORDS = ("残骸", "尸骸", "尸体", "骸骨堆")
+
+# 物品 id 的类目前缀：日志里掉落行写全了（heirloom-crest），任务结算行只写
+# 裸 id（crest），而本地化键一律带前缀（str_inventory_title_heirloomcrest）。
+# 裸 id 查不到时按这个顺序补前缀再查。
+ITEM_PREFIXES = ("heirloom", "supply", "quest_item", "gem", "estate", "trinket")
 
 # mod 没给单位写名字（没汉化 / 只有英文 / 根本没写）时的占位显示名。
 # 不编号（"未具名敌人 1/2"读起来像名字）；裸 id 和英文原名只进日志，不上卡。

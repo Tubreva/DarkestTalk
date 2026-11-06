@@ -238,23 +238,44 @@ class Loc:
     def quirk_desc(self, qid):
         return self.pick("str_quirk_description_" + qid) or ""
 
+    def _item_keys(self, iid):
+        """物品 id → 可能命中的本地化键尾巴（按优先级）。
+
+        日志里同一样东西有两种写法：掉落行走 `heirloom-crest`，任务结算行
+        只写 `crest`。本地化键一律带类目前缀（`str_inventory_title_
+        heirloomcrest`），所以裸 id 得自己补前缀，否则只能拿到英文 id。
+        """
+        raw = iid if isinstance(iid, str) else ("" if iid is None else str(iid))
+        base = raw.replace("-", "").replace("_", "")
+        out = [base, raw.replace("-", "")]
+        for p in ITEM_PREFIXES:
+            for b in (base, raw.replace("-", ""), raw):
+                k = p + b
+                if k not in out:
+                    out.append(k)
+        return out
+
     def item(self, iid):
         base = iid.replace("-", "").replace("_", "")
         ov = self.ov_name(iid, base)
         if ov:
             return ov
-        return (self.pick("str_inventory_title_" + base)
-                or self.pick("str_inventory_title_" + iid.replace("-", ""))
-                or iid)
+        for key in self._item_keys(iid):
+            v = self.pick("str_inventory_title_" + key)
+            if v:
+                return v
+        return iid
 
     def item_desc(self, iid):
         base = iid.replace("-", "").replace("_", "")
         ov = self.ov_desc(iid, base)
         if ov:
             return ov
-        return (self.pick("str_inventory_description_" + base)
-                or self.pick("str_inventory_description_" + iid.replace("-", ""))
-                or "")
+        for key in self._item_keys(iid):
+            v = self.pick("str_inventory_description_" + key)
+            if v:
+                return v
+        return ""
 
     def _rev_index(self, prefix, suffix=""):
         """{id 的 53 哈希: 明文 id}；同一个前缀只扫一次。
