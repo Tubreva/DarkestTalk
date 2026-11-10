@@ -75,7 +75,9 @@ VO_QUESTS = ("cleanse", "explore_farm", "explore", "gather", "kill_boss",
              "inventory_activate", "wave")
 
 NOISE = ("Random uniform", "Random int range", "Random float", "Get seed",
-         "colour-markup decode", "Couldn't find bone", "RemoveGameCommandHandler",
+         "colour-markup decode", "TextureFont", "Invalid Colour Id",
+         "returning error colour entry", "has undefined buffs",
+         "Couldn't find bone", "RemoveGameCommandHandler",
          "RemoveConnectionStateChangedHandler", "cursor (event.edit",
          "UnpauseBurndownTime")
 
