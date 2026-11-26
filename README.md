@@ -15,9 +15,10 @@
 | 文件 | 作用 |
 |---|---|
 | `v2_实时旁白设计说明.html` | **先看这个。** 七条反馈怎么落地、数据能力边界、文风样章 |
-| `dd_scribe.py` | 核心：读日志 → 切场景（战斗回合 / 地图区域 / 结算）→ 出事实卡 → 调模型 |
+| `dd_scribe.py` | 入口：参数、主循环、映射包维护、`--status`。解析与事实卡在 `dts_*.py`：`core`（解码/正则/清洗）→ `loc`（本地化）→ `data`（名册/战役日志）→ `scene`（Scribe）→ `facts`（事实卡）→ `llm`（prompt/调用） |
 | `loc_index.py` | **离线**建映射包：只扫「当前启用」的 mod，产出一个可移植的 JSON |
-| `overlay.py` | 置顶、点击穿透、可自由摆放的旁白窗 + 全部设置窗（tkinter，零依赖） |
+| `loc2.py` | `.loc2` 二进制本地化解析（新格式 mod 的文字都在里面） |
+| `overlay.py` | 入口：`class Overlay(OverlayPages, OverlayView)`。窗口/排版/动画在 `ov_view.py`，设置台/世界知识/调试在 `ov_pages.py`，常量与 Win32 小工具在 `ov_common.py` |
 | `theme.py` | **美术皮肤**：从游戏本体取的配色/金线/深红按钮，自绘按钮·滑条·面板·无边框外壳 |
 | `overlay.json` | （在**数据目录**）覆盖窗位置/尺寸/字号/透明度/置顶 |
 | `launcher.py` / `DarkestTalk.exe` | 启动器：环境自检 + 启动/停止 + 导出日志 |
