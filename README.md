@@ -4,17 +4,16 @@
 不注入进程、不改存档、不改游戏文件——关掉就完全无痕。
 
 <p align="center">
-  <img src="ui_preview_launcher.png" width="430" alt="启动器：环境自检 / 开始旁白 / 语言开关">
-  <img src="ui_preview_knowledge.png" width="430" alt="世界知识：逐条浏览与编辑介绍正文">
+  <img src="assets/ui_preview_launcher.png" width="430" alt="启动器：环境自检 / 开始旁白 / 语言开关">
+  <img src="assets/ui_preview_knowledge.png" width="430" alt="世界知识：逐条浏览与编辑介绍正文">
 </p>
 
-> 设计说明见 `v2_实时旁白设计说明.html`（含实测数据、三种场景切法、三段样章）。
+> 设计取舍、数据能力边界与每版改动都写在 `CHANGELOG.md`；实现细节以源码注释为准。
 
 ## 目录
 
 | 文件 | 作用 |
 |---|---|
-| `v2_实时旁白设计说明.html` | **先看这个。** 七条反馈怎么落地、数据能力边界、文风样章 |
 | `dd_scribe.py` | 入口：参数、主循环、映射包维护、`--status`。解析与事实卡在 `dts_*.py`：`core`（解码/正则/清洗）→ `loc`（本地化）→ `data`（名册/战役日志）→ `scene`（Scribe）→ `facts`（事实卡）→ `llm`（prompt/调用） |
 | `loc_index.py` | **离线**建映射包：只扫「当前启用」的 mod，产出一个可移植的 JSON |
 | `loc2.py` | `.loc2` 二进制本地化解析（新格式 mod 的文字都在里面） |
@@ -96,7 +95,7 @@ dd_scribe.py --log <app.log> --roster probe/roster.json        # 解析
   --follow --decode-every 20 --salience 2.5 --window 2 --llm
 ```
 
-> 没有 `run.bat` 了。真遇到杀软把 exe 拦了，在本目录执行 `python launcher.py` 效果一样。
+> 真遇到杀软把 exe 拦了，在本目录执行 `python launcher.py`（或双击 `run.bat`）效果一样。
 
 ### 从源码运行（本仓库）
 

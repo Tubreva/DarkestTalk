@@ -49,3 +49,15 @@ _tail.log
 
 # ---- 本机工作区协作说明（含绝对路径，不进公开仓库）----
 PROJECT-INSTRUCTIONS.md
+
+# ---- 内部开发文档：只在本地留存，不进公开仓库 ----
+PROJECT.md
+BACKLOG.md
+TRIAGE.md
+dev-notes.md
+triage/
+nexus/
+v2_*.html
+暗黑地牢*.html
+# 根目录截图只留 assets/ 里的两张（README 用），其余不入库
+/ui_preview_*.png
